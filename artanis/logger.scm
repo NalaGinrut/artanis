@@ -20,24 +20,25 @@
   #:use-module (artanis utils)
   #:use-module (artanis config)
   #:use-module (ice-9 threads)
-  #:export (artanis-log
+  #:export (current-logger
+            artanis-log
             artanis-warn
             artanis-status
             artanis-error/continue))
 
 ;; ENHANCE: use colored output
-(define* (artanis-log blame-who? status mime #:key
-                      (port (current-error-port))
-                      (request #f) (msg #f)
-                      ;; customizable meta data for logger plugin writers.
-                      ;; For 'websocket, it has client (the IP) and path
-                      ;; when they're known.
-                      ;; For example:
-                      ;; (artanis-log 'server 500 'html
-                      ;;              #:msg "DB connection pool exhausted"
-                      ;;              #:meta '((pool-size . 10)
-                      ;;                       (waiting . 3)))
-                      (meta #f))
+(define* (default-log blame-who? status mime #:key
+           (port (current-error-port))
+           (request #f) (msg #f)
+           ;; customizable meta data for logger plugin writers.
+           ;; For 'websocket, it has client (the IP) and path
+           ;; when they're known.
+           ;; For example:
+           ;; (artanis-log 'server 500 'html
+           ;;              #:msg "DB connection pool exhausted"
+           ;;              #:meta '((pool-size . 10)
+           ;;                       (waiting . 3)))
+           (meta #f))
   ;; NOTE:
   ;; monitor provides per-call execution atomicity (no interleaving within this block),
   ;; but does NOT guarantee cross-call synchronization.
@@ -92,6 +93,11 @@
         (when msg
           (display (ERROR-TEXT msg) port)))))
     (else (error "artanis-log: Fatal BUG here!"))))
+
+(define current-logger (make-parameter default-log))
+
+(define (artanis-log . args)
+  (apply (current-logger) args))
 
 (define (artanis-warn fmt . args)
   (artanis-log 'warn #f #f #:msg (apply format #f fmt args)))
