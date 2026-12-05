@@ -25,6 +25,7 @@ continuations.
 ## Prerequisite
 
 - GNU Guile-3.0+
+- guile-curl
 - guile-json
 - guile-csv
 - NSS (Network Security Services)
