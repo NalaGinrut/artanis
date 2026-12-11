@@ -10,9 +10,7 @@
 #+TEXINFO_PRINTED_TITLE: GNU Artanis
 
 #+OPTIONS: H:3 toc:t \n:nil ::t |:t ^:nil -:t f:t *:t tex:t d:(HIDE) tags:not-in-toc
-#+OPTIONS: latex:t
 #+OPTIONS: tex:verbatim
-#+OPTIONS: broken-links:mark somewhere
 
 * Introduction
 
@@ -43,7 +41,7 @@ In this manual the following syntax is used to demonstrate the use of the API:
 #+begin_src scheme
 (api-name arg1 arg2 #:key0 val0 ... [optional-arg1 <- default-value1] ...)
 #+end_src
-If you are new to Scheme, it is recommended that you read the [[Basic in Scheme][Basic in Scheme]] chapter first.
+If you are new to Scheme, it is recommended that you read the [[Scheme Basics][Scheme Basics]] chapter first.
 ** No warranty
 We distribute software in the hope that it will be useful, but without any warranty. No author or distributor of this software accepts responsibility to anyone for the consequences of using it or for whether it serves any particular purpose or works at all, unless they say so in writing. This is exactly the same warranty that proprietary software companies offer: none.
 * License
@@ -64,9 +62,9 @@ guix install artanis
 
 ** For Ubuntu/Debian users to install dependencies
 #+begin_src null
-apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential automake git autoconf libtool libmariadb-dev-compat libmariadb-dev libnss3 libnss3-dev
+apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential automake git autoconf libtool libmariadb-dev-compat libmariadb-dev libnss3 libnss3-dev libargon2-dev
 
-apt-get -qq -y install gettext redis redis-server libcurl4-openssl-dev
+apt-get -qq -y install gettext redis redis-server libcurl4-openssl-dev libpq-dev libsqlite3-dev
 #+end_src
 
 ** For hardcore users
@@ -76,16 +74,17 @@ apt-get -qq -y install gettext redis redis-server libcurl4-openssl-dev
 Since GNU Artanis-0.5, GNU Guile-3+ is required.
 
 Install pre-requisites (typically available in linux package distributions):
-a C compiler, [[https://www.gnu.org/software/autoconf/]autoconf],
-[[https://www.gnu.org/software/automake/]automake],
-[[https://sourceware.org/libffi/]libffi],
-[[https://curl.se/libcurl/]libcurl],
-[[https://www.gnu.org/software/libtool/]libtool and libltdl],
-[[https://www.gnu.org/software/libunistring/]libunistring],
-[[https://www.perl.org/]perl],
-[[https://firefox-source-docs.mozilla.org/security/nss/index.html]libnss (Network Security Services)],
-[[https://tiswww.case.edu/php/chet/readline/rltop.html]readline] and
-[[http://zlib.net/]zlib].
+a C compiler, [[https://www.gnu.org/software/autoconf/][autoconf]],
+[[https://www.gnu.org/software/automake/][automake]],
+[[https://sourceware.org/libffi/][libffi]],
+[[https://curl.se/libcurl/][libcurl]],
+[[https://www.gnu.org/software/libtool/][libtool and libltdl]],
+[[https://www.gnu.org/software/libunistring/][libunistring]],
+[[https://www.perl.org/][perl]],
+[[https://firefox-source-docs.mozilla.org/security/nss/index.html][libnss (Network Security Services)]],
+[[https://github.com/P-H-C/phc-winner-argon2][libargon2]] (Argon2 password hashing),
+[[https://tiswww.case.edu/php/chet/readline/rltop.html][readline]] and
+[[http://zlib.net/][zlib]].
 
 #+begin_src null
 wget -c ftp://ftp.gnu.org/gnu/guile/guile-3.0.10.tar.xz
@@ -98,24 +97,26 @@ I would NOT recommend trying to compile/install Guile from Git repo, since it'll
 
 *Install dependencies:*
 
-+ guile-dbi-2.1.8 (The tarball included guile-dbd) *[Optional]*
++ guile-dbi-3.2.0 (The tarball includes guile-dbd) *[Optional]*
 #+begin_src null
-wget -c https://github.com/opencog/guile-dbi/archive/guile-dbi-2.1.8.tar.gz
+wget -c https://github.com/opencog/guile-dbi/archive/refs/tags/guile-dbi-3.2.0.tar.gz
 
-tar xvzf guile-dbi-2.1.8.tar.gz
-cd guile-dbi-guile-dbi-2.1.7/guile-dbi && ./autogen.sh --no-configure && ./configure && make
+tar xvzf guile-dbi-3.2.0.tar.gz
+cd guile-dbi-guile-dbi-3.2.0/guile-dbi && ./autogen.sh --no-configure && ./configure && make
 sudo make install
 cd ../..
 #+end_src
 
-+ guile-dbd *[Optional]*. The dbd plugins connect to an actual database server.
++ guile-dbd *[Optional]*. The dbd plugins connect to an actual database server. There are three
+of them in the tarball: src_conf[:exports code]{guile-dbd-mysql}, src_conf[:exports code]{guile-dbd-sqlite3}
+and src_conf[:exports code]{guile-dbd-postgresql}. Build the ones you need, e.g. for MySQL:
 #+begin_src null
 
-cd guile-dbi-guile-dbi-2.1.8/guile-dbd-mysql && ./autogen.sh --no-configure && ./configure && make
+cd guile-dbi-guile-dbi-3.2.0/guile-dbd-mysql && ./autogen.sh --no-configure && ./configure && make
 sudo make install
 #+end_src
-MySQL is used for the examples in this manual. You may find dbd plugins for other databases
-[[ https://github.com/opencog/guile-dbi][here]]. The installation process is identical.
+MySQL is used for the examples in this manual. The installation process is identical for the other
+plugins.
 
 + guile-curl for the client module.
 #+begin_src null
@@ -152,12 +153,12 @@ sudo ldconfig
 #+end_src
 
 + libnss (Network Security Services):
-Please follow the [[https://firefox-source-docs.mozilla.org/security/nss/build.html] official guide].
+Please follow the [[https://firefox-source-docs.mozilla.org/security/nss/build.html][official guide]].
 It's better to install it with your distro's pkg manager.
 
 *Install the latest GNU Artanis:*
 
-,#+begin_src null
+#+begin_src null
 wget -c http://ftp.gnu.org/gnu/artanis/artanis-latest.tar.bz2
 tar xvjf artanis-latest.tar.bz2
 cd artanis-latest && ./autogen.sh --no-configure && ./configure && make
@@ -201,6 +202,26 @@ To get the current hostname in GNU Artanis environment.
 #+BEGIN_SRC scheme
 (current-myhost)
 #+END_SRC
+** Cross-Origin Resource Sharing (CORS)
+By default a browser only lets the page's own origin call GNU Artanis. A front-end dev server, a sandboxed iframe or
+another trusted site is enabled with src_conf[:exports code]{server.origins}:
+
+#+BEGIN_SRC conf
+## The trusted origins besides the site itself, e.g. http://localhost:5173 for a front-end dev server.
+server.origins = http://localhost:5173, https://admin.example.com
+#+END_SRC
+
++ An origin is src_conf[:exports code]{scheme://host[:port]}. The special entry src_conf[:exports code]{localhost}
+  trusts any src_conf[:exports code]{localhost}, src_conf[:exports code]{127.0.0.1} and src_conf[:exports code]{[::1]}
+  origin whatever its port.
++ For a trusted origin the response carries src_conf[:exports code]{Access-Control-Allow-Origin} (the origin echoed
+  back, never src_conf[:exports code]{*}) and src_conf[:exports code]{Access-Control-Allow-Credentials: true}, so the
+  login session cookie is allowed. An OPTIONS preflight also gets *Access-Control-Allow-Methods* and
+  *Access-Control-Allow-Headers*.
++ An untrusted origin, or a request without Origin, gets no CORS header, so the browser enforces the same-origin
+  policy as usual.
+
+The same list guards the WebSocket handshake, see [[Websocket authentication][Websocket authentication]].
 * Hello World
 
 ** Use Guile REPL and verify GNU Artanis installation
@@ -714,6 +735,9 @@ first.
 #+begin_src nil
 art create proj_path
 #+end_src
+
+The copyright year in the generated files is taken from the *SOURCE_DATE_EPOCH* environment variable when it's set,
+so a reproducible build can pin it rather than use the current year.
 ** art draw
 This command will generate the specified components:
 #+begin_src nil
@@ -874,6 +898,11 @@ If you want to deny certain methods for security consideration, you may need to 
 ;; e.g
 (get "/hello/:who" (lambda (rc) (params rc "who")))
 #+end_src
+
+The values from the path and the query string are percent-decoded before src_scheme[:exports code]{params}
+returns them, so a UTF-8 path parameter is bound to the decoded string rather than to its
+src_scheme[:exports code]{%XX} escapes. In the query string a src_scheme[:exports code]{+} is decoded as a space
+(src_scheme[:exports code]{x-www-form-urlencoded}).
 ** Redirecting
 #+begin_src scheme
 (redirect-to rc path #:status 301 #:type '(text/html) #:headers '())
@@ -938,7 +967,7 @@ Usually it's passed to the page handler as a unique argument. It's supposed to p
 #+BEGIN_SRC scheme
 (rc-conn <route-context>)
 #+END_SRC
-+ Get the current DB connection if you've requested one, please checkout [[DB shortcut][DB shortcut]].
++ Get the current DB connection if you've requested one, please checkout [[Database connection][Database connection]].
 
 #+BEGIN_SRC scheme
 (rc-qt <route-context>)
@@ -999,7 +1028,7 @@ named with the status code, say, *404.html*. So you may easily customize your pr
 Sometimes you may need more complex status page generating. For example, you want to put a random public service advertising when the visitors
 encountered a 404 (page missing). Then you can do it like this:
 #+BEGIN_SRC scheme
-(http-status status-code thunk-handler)
+(http-status-register! status-code thunk-handler)
 #+END_SRC
 - *status-code* must be an integer between 100~599.
 - *Thunk* implies a function without any argument.
@@ -1007,7 +1036,7 @@ Let's see an example:
 
 #+BEGIN_SRC scheme
 ;; You may put this code in any controller module.
-(http-status 404
+(http-status-register! 404
  (lambda ()
    (view-render "psd_404" (the-environment))))
 #+END_SRC
@@ -1066,7 +1095,7 @@ uncomment the last line src_scheme[:exports code]{(view-render "show")}.
 
 - (options shortcuts ...) see [[Shortcuts][Shortcuts]] for details.
 
-*NOTE:* The views template generated by MVC will defaultly announce FreeJS. The reason was well explained in [[ http://www.gnu.org/philosophy/javascript-trap.en.html][The Javascript Trap]].
+*NOTE:* The views template generated by MVC will defaultly announce FreeJS. The reason was well explained in [[http://www.gnu.org/philosophy/javascript-trap.en.html][The Javascript Trap]].
 It's optional, you may remove it with your free will, but I put it there in the hope that you can support free software with us.
 
 For more detail about template in Views, please see [[Layouts and Rendering in GNU Artanis][Layouts and Rendering in GNU Artanis]].
@@ -1209,8 +1238,21 @@ The specific options are:
 - src_scheme[:exports code]{#:unsigned}
 - src_scheme[:exports code]{#:zerofill}
 
-****  PostgreSQL options
-PostgreSQL migration hasn't been supported yet...patches are welcome.
+**** PostgreSQL options
+PostgreSQL is supported. The abstract field types are mapped as above, and a backend type which isn't abstract is
+passed to PostgreSQL as the column type. These PostgreSQL types are recognized directly:
+src_scheme[:exports code]{text}, src_scheme[:exports code]{bytea}, src_scheme[:exports code]{json},
+src_scheme[:exports code]{jsonb}, src_scheme[:exports code]{inet}, src_scheme[:exports code]{cidr},
+src_scheme[:exports code]{macaddr}, src_scheme[:exports code]{point}, src_scheme[:exports code]{money},
+src_scheme[:exports code]{bit}, src_scheme[:exports code]{bit-varying} and src_scheme[:exports code]{name}.
+
+src_scheme[:exports code]{jsonb} is almost always the right choice for JSON: it's indexed and faster to process,
+while src_scheme[:exports code]{json} keeps the exact input text. src_scheme[:exports code]{vector} is the pgvector
+type; the backend type src_scheme[:exports code]{vector(N)} fixes the dimension. It requires the extension to be
+installed in the target database first:
+#+begin_src sql
+CREATE EXTENSION IF NOT EXISTS vector;
+#+end_src
 
 **** SQLite3 options
 
@@ -1223,6 +1265,28 @@ PostgreSQL migration hasn't been supported yet...patches are welcome.
 - src_scheme[:exports code]{#:key}
 - src_scheme[:exports code]{#:auto-increment}
 - src_scheme[:exports code]{#:auto-now-once} for timestamp.
+
+**** Table options
+A model definition may also contain table options besides the columns:
+#+begin_src scheme
+(create-artanis-model
+ person
+ (:deps user)
+ (id bigint (#:not-null))
+ (first_name char-field (#:maxlen 30 #:not-null))
+ (email char-field (#:maxlen 120))
+ (:primary-keys (id))
+ (:indexes (person_name first_name)
+           (#:unique person_email email))
+ (:constrains (person_check email)))
+#+end_src
+
++ src_scheme[:exports code]{:primary-keys} declares the primary key, one entry per key.
++ src_scheme[:exports code]{:indexes} declares indexes; src_scheme[:exports code]{(#:unique name column ...)}
+  is a unique index. MySQL creates them inline in CREATE TABLE, other backends with separate
+  src_scheme[:exports code]{CREATE [UNIQUE] INDEX IF NOT EXISTS} statements.
++ src_scheme[:exports code]{:constrains} adds a table constraint, rendered as
+  src_scheme[:exports code]{name(arg ...)}.
 
 ** Model mapping
 
@@ -1608,6 +1672,11 @@ The pool is increasing by default for development and test.
 It is strongly recommended you to set src_config[:exports code]{db.pool} to src_config[:exports code]{fixed} when you deploy.
 The increasing pool will cause the effects that is similar to the memory leak. If you set it to fixed, then the request handler will be
 safely scheduled when there's no available DB connection, and it will be awake when it's available.
+
+A connection is reset with src_scheme[:exports code]{dbi-conn-reset} before it goes back to the pool, so an open transaction, a
+temporary table or a changed session variable can't leak into the next request. If the reset fails, for example because the
+backend is gone, the connection is closed and replaced instead of being reused. src_scheme[:exports code]{(recycle-DB-conn conn)}
+returns a connection explicitly; the shortcuts and FPRM do it for you.
 ** Migration
 Migrations provide a way to do complicated modification of tables in a database by GNU Artanis.
 Here's an example.
@@ -1656,6 +1725,38 @@ If you run the *down* command of migration, as:
 art migrate down person
 #+end_src
 The table /person/ will be dropped.
+
+*** Modifying a table
+A migration may change an existing table with these helpers, which are called inside src_scheme[:exports code]{migrate-up}:
+#+begin_src scheme
+(add-column tname field-def ...)
+(change-column tname column type)
+(rename-column tname old-column new-column [type])
+(remove-column tname column)
+(change-table tname field-def ...)
+(rename-table old-name new-name)
+(set-row tname . kargs)
+#+end_src
+
++ src_scheme[:exports code]{add-column} takes complete field definitions, the same shape src_scheme[:exports code]{create-table}
+  uses, one column per definition, e.g.
+#+begin_src scheme
+(migrate-up
+ (add-column 'person
+             '(email char-field (#:maxlen 64))
+             '(timezone char-field (#:maxlen 32))))
+#+end_src
+  Table options such as src_scheme[:exports code]{:indexes} have no src_scheme[:exports code]{ALTER TABLE ADD COLUMN}
+  equivalent and are ignored.
++ src_scheme[:exports code]{change-column} changes the type of /column/, e.g.
+  src_scheme[:exports code]{(change-column 'person 'email "varchar(120)")}. SQLite3 doesn't support it.
++ src_scheme[:exports code]{rename-column} also takes the new type for MySQL, which needs it to rename a column.
++ src_scheme[:exports code]{change-table} re-types several columns at once, and src_scheme[:exports code]{rename-table}
+  renames the table itself.
++ src_scheme[:exports code]{set-row} applies an FPRM src_scheme[:exports code]{'set} to the table.
+
+*NOTE:* src_scheme[:exports code]{add-index} and src_scheme[:exports code]{remove-index} are reserved, they don't create or
+drop an index yet.
 ** ORM problem
 ORM stands for Object Relational Mapping, which is a popular approach to handle relational DB nowadays, especially for Object-Oriented Programming.
 
@@ -1714,6 +1815,10 @@ Usage:
 (having #:key val ... [literal string])
 (/or conds ...)
 (/and conds ...)
+(/in #:column (val ...))
+(/exists subquery)
+(/literal string)
+(/id name)
 #+end_src
 
 For example:
@@ -1725,6 +1830,80 @@ The SQL update command is quite different to SQL grammar. Example:
 #+BEGIN_SRC scheme
 (->sql update 'table set (list (list phone_number "08080001234")) (where #:name "john"))
 #+END_SRC
+
+*** Parameters
+src_scheme[:exports code]{->sql} returns two values by default: the SQL string and the values to bind. Pass the values to the
+driver so they never become part of the SQL text:
+#+begin_src scheme
+(let-values (((sql params)
+              (->sql select * from 'Persons (where #:city "Tokyo"))))
+  (DB-get-all-rows (DB-query (DB-open rc) sql #:params params)))
+#+end_src
+The placeholder is generated per DBD: src_scheme[:exports code]{?} for MySQL and SQLite3, and
+src_scheme[:exports code]{$1, $2, ...} for PostgreSQL. Code which takes only the first value keeps working, since Guile
+lets a multiple-value return be used as one value. src_scheme[:exports code]{(parameterize ((use-params? #f)) ...)}
+disables the binding and renders the values into the SQL again.
+
+*** Conditions
+A keyword may carry a comparison operator: src_scheme[:exports code]{#:age>= 18} becomes src_scheme[:exports code]{age>=?}.
+src_scheme[:exports code]{<}, src_scheme[:exports code]{>}, src_scheme[:exports code]{<=}, src_scheme[:exports code]{>=}
+and src_scheme[:exports code]{<>} are recognized. A list value is a group of alternatives joined with src_scheme[:exports code]{or}.
+src_scheme[:exports code]{/or} and src_scheme[:exports code]{/and} group conditions, src_scheme[:exports code]{/in} is an
+src_scheme[:exports code]{IN} list, src_scheme[:exports code]{/exists} wraps a subquery, src_scheme[:exports code]{/literal}
+inserts a string without binding it, and src_scheme[:exports code]{/id} references an identifier (a column, never a value).
+#+begin_src scheme
+(->sql select * from 'Persons (where #:age>= 18 #:city<> "Tokyo"))
+(->sql select * from 'Persons (where (/in #:id '(1 2 3))))
+(->sql select * from 'Persons
+       (where (/exists (->sql select 1 from 'orders
+                              (where "orders.person_id = persons.id")))))
+#+end_src
+
+*** SELECT
+The select statement supports aliases, joins, subselects, distinct, group by, order by and having:
+#+begin_src scheme
+(->sql select '(p.name o.total) from 'people 'p
+       join 'orders 'o on "p.id = o.person_id" "")
+(->sql select * from (select * from 'people) as 'adults)
+(->sql select '(city) from 'people group by '(city) order by "city asc")
+(->sql select distinct '(city) from 'people)
+#+end_src
+The trailing empty string of the join form is the rest of the join condition, the condition itself is the string before it.
+
+*** INSERT and upsert
+src_scheme[:exports code]{on-conflict ... do update} is an upsert. PostgreSQL and SQLite3 (3.24+) use
+src_scheme[:exports code]{ON CONFLICT (...) DO UPDATE SET col=EXCLUDED.col}; MySQL uses
+src_scheme[:exports code]{ON DUPLICATE KEY UPDATE col=VALUES(col)} instead. The columns to update default to every
+inserted column except the conflict target.
+#+begin_src scheme
+(->sql insert into 'people '(name age) values '("nala" 99)
+       on-conflict '(id) do update)
+;; update only the name:
+(->sql insert into 'people '(name age) values '("nala" 99)
+       on-conflict '(id) do update '(name))
+#+end_src
+
+*** Type annotations
+For PostgreSQL, a value may be wrapped with a type annotator, e.g. src_scheme[:exports code]{sql-json},
+src_scheme[:exports code]{sql-jsonb}, src_scheme[:exports code]{sql-uuid}, src_scheme[:exports code]{sql-inet},
+src_scheme[:exports code]{sql-cidr} or src_scheme[:exports code]{sql-point}, so the placeholder carries a cast. The
+annotators are src_scheme[:exports code]{sql-int sql-text sql-bool sql-numeric sql-double sql-real sql-bigint
+sql-smallint sql-varchar sql-char sql-timestamp sql-date sql-time sql-bytea sql-json sql-jsonb sql-uuid sql-inet
+sql-cidr sql-macaddr sql-point sql-array}. src_scheme[:exports code]{(sql-vector (list 1.0 2.0))} builds a pgvector
+literal. For a type the driver can't bind, src_scheme[:exports code]{make-sql-literal} embeds the text as is.
+
+*** Transactions
+src_scheme[:exports code]{with-transaction} runs its body in a transaction and rolls it back when the body throws:
+#+begin_src scheme
+(use-modules (artanis fprm))
+(with-transaction rc
+  (let ((m (map-table-from-DB rc)))
+    (m 'set 'people #:name "nala" #:age 99)
+    (m 'set 'logs #:message "person created")))
+#+end_src
+It returns the value of the body. If the commit itself fails, the fate of the body is unknown and it returns
+src_scheme[:exports code]{'transaction-status-unknown}; if the body finished but a statement failed, it rolls back and
+returns src_scheme[:exports code]{'transaction-status-failed}.
 ** FPRM (experimental)
 FPRM stands for Functional Programming Relational Mapping. It's a new word I invented. But it's not new concept. FP here indicates *stateless*.
 
@@ -1886,6 +2065,17 @@ See some example queries:
 ;; this will update some row
 (DB-query (DB-open rc) "UPDATE products SET name = 'High-end Lisp Machine', updated_at = 1749805637 WHERE id = '50f11747-8714-4159-92e5-ff876f96a65a'")
 #+end_src
+
+A query can be parameterized too, which keeps the values out of the SQL text (SQL injection). Pass them with
+src_scheme[:exports code]{#:params}:
+#+begin_src scheme
+(DB-get-all-rows
+ (DB-query (DB-open rc) "SELECT * FROM products WHERE name = ? AND price < ?"
+           #:params '("Lisp Machine" 1000)))
+#+end_src
+The placeholder syntax depends on the DBD, see [[SSQL][SSQL]] for the details; SSQL generates the right one for you.
+src_scheme[:exports code]{(DB-affected-rows conn)} returns the number of rows changed by the last
+INSERT/UPDATE/DELETE. If the backend closed a connection, DB-query opens a new one before sending the query.
 ** Handling SQL NULL
 A column whose value is SQL ~NULL~ does not come back as ~#f~. The guile-dbi
 DBD drivers encode ~NULL~ as Guile's ~#<unspecified>~, and GNU Artanis passes
@@ -2034,6 +2224,14 @@ You can use SXML to replace XML for exchanging data format. This way saves some 
 (get "/sxml" #:mime 'sxml
      (lambda (rc)
        (:mime rc '((a 1) (b 2)))))
+#+end_src
+
+** WebAssembly
+src_scheme[:exports code]{#:mime 'wasm} serves src_scheme[:exports code]{application/wasm}:
+#+begin_src scheme
+(get "/app.wasm" #:mime 'wasm
+     (lambda (rc)
+       (:mime rc (call-with-input-file "pub/app.wasm" get-bytevector-all))))
 #+end_src
 * Upload files
 If you want to be able to upload files, store-uploaded-files is your friend.
@@ -2191,19 +2389,10 @@ You can use src_scheme[:exports code]{#:auth mode} to define a URL rule handler.
 *mode* can be:
 + SQL as [[String Template][string template]]. You can write your own custom SQL string to fetch & check your username and password.
 + src_scheme[:exports code]{('basic (lambda (rc user passwd) ...))} init Basic Authentication mode. /user/ is the username, and /passwd/ is the password.
-+ src_scheme[:exports code]{('table table-name username-field passwd-field)} init a common Authentication mode. *The passwd will be encrypted by the default algorithm*.
-+ src_scheme[:exports code]{('table table-name username-field passwd-field crypto-proc)} similar to the above item, but encrypt passwd with crypto-proc.
-+ src_scheme[:exports code]{(table-name crypto-proc)}, so the passwd field will be "passwd" and username will be "username" by default.You can encrypt the passwd with crypto-proc.
-
-Available crypto-proc helper functions listed here:
-#+BEGIN_SRC scheme
-(string->md5 <string>)
-(string->sha-1 <string>)
-(string->sha-224 <string>)
-(string->sha-256 <string>)
-(string->sha-384 <string>)
-(string->sha-512 <string>)
-#+END_SRC
++ src_scheme[:exports code]{('table table-name username-field passwd-field)} init a common Authentication mode. The password in
+  the table must be an Argon2 encoded hash, see [[Password hashing][Password hashing]].
++ src_scheme[:exports code]{('post username-field passwd-field checker)} reads the credentials from the POST body and calls
+  src_scheme[:exports code]{(checker username passwd)}, see [[Customized Authentication][Customized Authentication]].
 
 NOTE: Please make sure that the src_scheme[:exports code]{username-field} and src_scheme[:exports code]{passwd-field} must be the same with
 the field name specifed in the submit form of you web page code.
@@ -2246,16 +2435,10 @@ Let's see a simple example:
             (throw-auth-needed))))
 #+end_src
 
-Another simple way to provide authentication is to compare the passsword stored in a database table:
-#+BEGIN_SRC scheme
-(post "/bauth" #:auth `(basic Person username passwd)
-      (lambda (rc) ... ))
-#+END_SRC
-
-NOTE: Assuming *username* and *passwd* are columns of the Person table.
-
-
 You have to define your own checker with the anonymous function src_scheme[:exports code]{(lambda (rc u p) ...)}. #t to show success, and #f to fail.
+To check the credentials against a table, write the checker with src_scheme[:exports code]{DB-query} and
+src_scheme[:exports code]{artanis-passwd-verify}; see the src_scheme[:exports code]{table} mode of src_scheme[:exports code]{#:auth}
+for the built-in POST equivalent.
 
 APIs:
 
@@ -2275,26 +2458,18 @@ The simplest case is for [[String Template][String Template]]:
 
 If you save the account data in a database table, then you can use the table mode:
 #+BEGIN_SRC scheme
-#:auth `(table ,table-name [,username-field] [,passwd-field] [,salt-field] [,hmac])
+#:auth `(table ,table-name ,username-field ,passwd-field)
 #+END_SRC
 
-NOTE: The square-braced *[args]* above are optional.
-
-The default values for the optional items are:
-+ username-field: username
-+ passwd-field: passwd
-+ salt-field: salt
-
-TODO: remove the brackets for salt-field, as it says below that it's not optional.
-And specify whether "optional" means that can be skipped or set to #f to use the default value.
-
-*GNU Artanis requires a salted password, it's not optional.*
-
-So please prepare a field in a table for the salt string. It's your responsibility to generate a
-salt string, please see [[Random String Generator][Random String Generator]]. When authenticating, please specify the
-salt field name in the salt-field argument.
-
-For hmac item, please see [[HMAC][HMAC]].
+The stored password must be an Argon2 encoded hash, not the plain password and not a bare hash. Argon2 embeds the
+salt and its parameters in the encoded string, so there is no separate salt field. Create the hash when the account
+is registered:
+#+BEGIN_SRC scheme
+(use-modules (artanis security passwd))
+(artanis-passwd-hash "the password") ; => "$argon2id$v=19$m=65536,t=2,p=1$..."
+#+END_SRC
+#:auth verifies it with src_scheme[:exports code]{artanis-passwd-verify}, which compares the encoded hash and the
+submitted password in constant time. See [[Password hashing][Password hashing]] for the parameters.
 
 ** Login Authentication
 Usually, when doing a login, you will need both src_scheme[:exports code]{#:auth} and src_scheme[:exports code]{#:session} options for a long time session.
@@ -2343,6 +2518,14 @@ Here's available *options*:
 + *Thunk* can be used to generate customized response by users. A thunk is a function without parameter.
   For example, src_scheme[:exports code]{#:with-auth (lambda () (scm->json-string '((status . 401) (reason . "No auth"))))}.
   This is useful to customize your protocol in JSON for RESTful API.
++ src_scheme[:exports code]{(token header-name checker)} reads the token from the request header /header-name/ and lets the
+  request through when src_scheme[:exports code]{(checker token)} returns a true value, otherwise it answers *401 Unauthorized*.
+#+BEGIN_SRC scheme
+(define api-token "...")
+(get "/api/orders"
+  #:with-auth `(token "X-API-Token" ,(lambda (token) (string=? token api-token)))
+  (lambda (rc) ...))
+#+END_SRC
 
 *NOTE:* Different from other [[Shortcuts][shortcuts]], there's no src_scheme[:exports code]{:with-auth} *apply* for user customized operations
 inside the handler. If you use src_scheme[:exports code]{#:with-auth}, then all related works are handled by GNU Artanis.
@@ -2357,27 +2540,21 @@ What matters here is that you can write your own checker for customization.
 ** Websocket Authentication
 See [[Websocket authentication][Websocket authentication]].
 ** HMAC
-[[https://en.wikipedia.org/wiki/HMAC][HMAC]] is a hash-based message authentication code.
-It's dangerous to store the passwd in a raw string.
-A safer way is to salt then hash with a strong cryptograpic hash function when storing the passwd.
-
-The default salt is a random string got from the operating system.
-And the default cryptographic hash function is SHA256.
-You can set your own HMAC function, as in this example:
+[[https://en.wikipedia.org/wiki/HMAC][HMAC]] is a hash-based message authentication code. It's not used for passwords by src_scheme[:exports code]{#:auth},
+which uses [[Password hashing][Password hashing]]; use HMAC to sign a message or a token with a shared key, e.g. a webhook
+payload.
 
 #+begin_src scheme
-(define (my-hmac passwd salt)
-  (string->sha-512 (format #f "~a-~a-~a" passwd salt (current-time))))
-
-(post "/auth" #:auth `(table user "user" "passwd" "salt" ,my-hmac)
-      ...... )
+(use-modules (artanis security hash))
+(string->hmac-sha-256 key data)
+(string->hmac-sha-1 key data)
+(string->hmac-md5 key data)
+(string->hmac-sha-384 key data)
+(string->hmac-sha-512 key data)
 #+end_src
 
-The default HMAC function is:
-#+BEGIN_SRC scheme
-(define (default-hmac passwd salt)
-  (string->sha-256 (string-append passwd salt)))
-#+END_SRC
+- *key* is the shared secret, *data* is a string or a bytevector, and the result is a lowercase hexadecimal string.
+- src_scheme[:exports code]{string->hmac-sha-224} throws, since NSS doesn't guarantee SHA-224.
 
 For more on hash functions, please refer to [[Cryptographic hash functions][Cryptographic hash functions]].
 * Cache
@@ -3076,15 +3253,21 @@ Sometimes you may want to execute a long-running blocking task, such as an I/O-b
 
 Here's the API:
 #+begin_src scheme
-(call-with-runner thunk)
+(call-with-runner thunk [#:timeout seconds])
 #+end_src
 
 - **thunk** means nullary function, say, src_scheme[:exports code]{(lambda () ...)}
 - It returns the result of thunk directly.
+- src_scheme[:exports code]{#:timeout} is the maximum number of seconds to wait for the runner, *server.timeout* by
+  default. 0 or src_scheme[:exports code]{#f} means no limit. When it passes, the task gives up waiting and throws,
+  while the runner keeps running to completion in the background.
 
 ** Asynchronous Runner principle
 
 The thunk will be executed in a new thread, ensuring that the server core remains unblocked. This means that no matter how many tasks you run, they will not affect the performance of the server core. However, it's important to note that running too many tasks can degrade the overall performance of the operating system.
+
+The number of runner threads is set by *server.runners* in the configuration, and the queue of waiting tasks holds
+at most *server.maxconns* tasks, so pending runners can't grow without bound.
 
 The thunk runs in a runner thread with blocking I/O: a read or a write in it waits in that thread, it never suspends
 any task. While the thunk runs, the task calling src_scheme[:exports code]{call-with-runner} is suspended, and the
@@ -3153,14 +3336,43 @@ For example:
 ** Random String Generator
 Get random string from =/dev/urandom=.
 #+begin_src scheme
-(get-random-from-dev #:length 8 #:uppercase #f)
+(get-random-from-dev #:length 8 #:uppercase #f #:bv? #f)
 #+end_src
-** Cryptographic hash functions
+
++ src_scheme[:exports code]{#:length} is the number of hexadecimal characters, 8 by default.
++ src_scheme[:exports code]{#:uppercase} returns uppercase hex.
++ src_scheme[:exports code]{#:bv? #t} returns a bytevector of src_scheme[:exports code]{length/2} bytes instead of a
+  hex string.
+** UUID
 #+begin_src scheme
+(gen-uuid)
+;; ==> "50f11747-8714-4159-92e5-ff876f96a65a"
+#+end_src
+It returns a random RFC 4122 version 4 UUID. On Linux it reads /proc/sys/kernel/random/uuid, otherwise it falls
+back to /dev/urandom.
+** Password hashing
+The functions require the [[https://gitlab.com/NalaGinrut/artanis/blob/master/artanis/security/passwd.scm][(artanis security passwd)]]
+module and libargon2.
+
+#+begin_src scheme
+(use-modules (artanis security passwd))
+(artanis-passwd-hash password)           ; => "$argon2id$v=19$m=65536,t=2,p=1$..."
+(artanis-passwd-verify encoded password) ; => #t or #f
+#+end_src
+
+The defaults are Argon2id with t-cost 2, m-cost 65536 (64 MiB), parallelism 1, a 32-byte hash and a random 16-byte
+salt. The salt and the parameters are stored in the encoded string, so only that string has to be kept. This is what
+src_scheme[:exports code]{#:auth} uses, see [[Common Authentication][Common Authentication]].
+** Cryptographic hash functions
+These functions require the [[https://gitlab.com/NalaGinrut/artanis/blob/master/artanis/security/hash.scm][(artanis security hash)]] module.
+#+begin_src scheme
+(use-modules (artanis security hash))
 ;; hash a string with MD5
 (string->md5 str)
 ;; hash a string with SHA-1
 (string->sha-1 str)
+;; hash a string with SHA-256
+(string->sha-256 str)
 #+end_src
 
 SHA-2 hash functions are also supported from Artanis-0.2.5.
@@ -3169,6 +3381,30 @@ SHA-2 hash functions are also supported from Artanis-0.2.5.
 (string->sha-384 str)
 (string->sha-512 str)
 #+END_SRC
+The result is a lowercase hexadecimal string.
+
+HMAC versions take the key first, e.g. src_scheme[:exports code]{(string->hmac-sha-256 key data)}; see [[HMAC][HMAC]].
+Base encodings are available as well:
+#+begin_src scheme
+(base16-encode data) (base16-decode str) ; hexadecimal
+(base32-encode data) (base32-decode str)
+(integer->base62 n) (base62->integer str)
+#+end_src
+The decoders return a string by default, src_scheme[:exports code]{#:bv? #t} makes them return a bytevector.
+** Encryption and random bytes
+These functions require the [[https://gitlab.com/NalaGinrut/artanis/blob/master/artanis/security/nss.scm][(artanis security nss)]] module.
+#+begin_src scheme
+(use-modules (artanis security nss))
+(nss:random-bytes n)                            ; => bytevector of n random bytes
+(nss:aes-gcm-encrypt key plaintext #:aad aad)   ; => sealed bytevector
+(nss:aes-gcm-decrypt key sealed #:aad aad)      ; => plaintext bytevector
+(nss:pr-cleanup)                                ; free the NSS temporary arena
+#+end_src
+
++ *key* must be a 16, 24 or 32 byte bytevector; *plaintext* and *aad* may be strings or bytevectors.
++ The sealed bytevector is the 12-byte IV followed by the ciphertext and the 16-byte GCM tag, so decrypt needs only
+  the key and the sealed bytes. *aad* is optional additional authenticated data.
++ Decryption throws when the data, the key or the AAD doesn't match.
 
 ** Stack & Queue
 GNU Artanis provides simple interfaces for stack & queue:
@@ -3234,6 +3470,40 @@ Then in your controller you can use it as:
 (let* ((body (rc-body rc))
        (kv (read-url-encoded-body body)))
   (display (format #f "parsed body alist: ~s" kv))
+#+end_src
+
+* Logging
+GNU Artanis logs through the customizable logger of src_scheme[:exports code]{(artanis logger)}, so the output of a
+request, the server events and the WebSocket events can be redirected.
+
+#+begin_src scheme
+(use-modules (artanis logger))
+(artanis-log blame-who? status mime #:key port request msg meta)
+#+end_src
+
++ *blame-who?* is one of src_scheme[:exports code]{'client} (a request and its response),
+  src_scheme[:exports code]{'server} (a response which isn't tied to a request), src_scheme[:exports code]{'websocket}
+  (a handshake or a connection event), src_scheme[:exports code]{'warn}, src_scheme[:exports code]{'status} and
+  src_scheme[:exports code]{'error/continue}.
++ *status* and *mime* are the HTTP status and MIME type; they're ignored when they don't apply.
++ src_scheme[:exports code]{#:request} is the request of src_scheme[:exports code]{'client}, src_scheme[:exports code]{#:msg}
+  is a message, src_scheme[:exports code]{#:meta} is an alist for a custom logger, and src_scheme[:exports code]{#:port}
+  is the output port (the current error port by default).
+
+The convenience procedures take a format string:
+#+begin_src scheme
+(artanis-warn fmt args ...)
+(artanis-status fmt args ...)
+(artanis-error/continue fmt args ...) ; log and keep serving
+#+end_src
+The default logger writes each call atomically, so lines from different tasks don't interleave.
+
+To customize the output, set the src_scheme[:exports code]{current-logger} parameter, e.g. in your ENTRY:
+#+begin_src scheme
+(use-modules (artanis logger))
+(current-logger
+ (lambda (blame-who? status mime #:key (port (current-error-port)) request msg meta)
+   (format port "[~a] ~a ~a~%" blame-who? (or status "") (or msg ""))))
 #+end_src
 
 * Debug mode
