@@ -44,12 +44,14 @@
 * Authentication::
 * Cache::
 * Shortcuts::
-* Websocket Experimental::
+* Websocket::
+* Limits and rate limiting::
 * Ragnarok server core::
 * Key-Value Database::
 * I18n::
 * Asynchronous Runner::
 * Utils::
+* Logging::
 * Debug mode::
 * Using Artanis in combination with Guix::
 * A development REPL::
@@ -92,7 +94,7 @@ In this manual the following syntax is used to demonstrate the use of the API:
 (api-name arg1 arg2 #:key0 val0 ... [optional-arg1 <- default-value1] ...)
 @end verbatim
 
-If you are new to Scheme, it is recommended that you read the @emph{Basic in Scheme} chapter first.
+If you are new to Scheme, it is recommended that you read the @emph{Scheme Basics} chapter first.
 
 @node No warranty
 @section No warranty
@@ -133,9 +135,9 @@ guix install artanis
 @anchor{#for-ubuntudebian-users-to-install-dependencies}
 
 @verbatim
-apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential automake git autoconf libtool libmariadb-dev-compat libmariadb-dev libnss3 libnss3-dev
+apt-get -qq -y install texinfo guile-3.0 guile-3.0-dev build-essential automake git autoconf libtool libmariadb-dev-compat libmariadb-dev libnss3 libnss3-dev libargon2-dev
 
-apt-get -qq -y install gettext redis redis-server libcurl4-openssl-dev
+apt-get -qq -y install gettext redis redis-server libcurl4-openssl-dev libpq-dev libsqlite3-dev
 @end verbatim
 
 @node For hardcore users
@@ -145,7 +147,7 @@ apt-get -qq -y install gettext redis redis-server libcurl4-openssl-dev
 
 Since GNU Artanis-0.5, GNU Guile-3+ is required.
 
-Install pre-requisites (typically available in linux package distributions): a C compiler, [[@url{https://www.gnu.org/software/autoconf/]autoconf}], [[@url{https://www.gnu.org/software/automake/]automake}], [[@url{https://sourceware.org/libffi/]libffi}], [[@url{https://curl.se/libcurl/]libcurl}], [[@url{https://www.gnu.org/software/libtool/]libtool} and libltdl], [[@url{https://www.gnu.org/software/libunistring/]libunistring}], [[@url{https://www.perl.org/]perl}], [[@url{https://firefox-source-docs.mozilla.org/security/nss/index.html]libnss} (Network Security Services)], [[@url{https://tiswww.case.edu/php/chet/readline/rltop.html]readline}] and [[@url{http://zlib.net/]zlib}].
+Install pre-requisites (typically available in linux package distributions): a C compiler, @uref{https://www.gnu.org/software/autoconf/,autoconf}, @uref{https://www.gnu.org/software/automake/,automake}, @uref{https://sourceware.org/libffi/,libffi}, @uref{https://curl.se/libcurl/,libcurl}, @uref{https://www.gnu.org/software/libtool/,libtool and libltdl}, @uref{https://www.gnu.org/software/libunistring/,libunistring}, @uref{https://www.perl.org/,perl}, @uref{https://firefox-source-docs.mozilla.org/security/nss/index.html,libnss (Network Security Services)}, @uref{https://github.com/P-H-C/phc-winner-argon2,libargon2} (Argon2 password hashing), @uref{https://tiswww.case.edu/php/chet/readline/rltop.html,readline} and @uref{http://zlib.net/,zlib}.
 
 @verbatim
 wget -c ftp://ftp.gnu.org/gnu/guile/guile-3.0.10.tar.xz
@@ -160,30 +162,32 @@ I would NOT recommend trying to compile/install Guile from Git repo, since it'll
 
 @itemize
 @item
-guile-dbi-2.1.8 (The tarball included guile-dbd) @strong{[Optional]}
+guile-dbi-3.2.0 (The tarball includes guile-dbd) @strong{[Optional]}
 @end itemize
 
 @verbatim
-wget -c https://github.com/opencog/guile-dbi/archive/guile-dbi-2.1.8.tar.gz
+wget -c https://github.com/opencog/guile-dbi/archive/refs/tags/guile-dbi-3.2.0.tar.gz
 
-tar xvzf guile-dbi-2.1.8.tar.gz
-cd guile-dbi-guile-dbi-2.1.7/guile-dbi && ./autogen.sh --no-configure && ./configure && make
+tar xvzf guile-dbi-3.2.0.tar.gz
+cd guile-dbi-guile-dbi-3.2.0/guile-dbi && ./autogen.sh --no-configure && ./configure && make
 sudo make install
 cd ../..
 @end verbatim
 
 @itemize
 @item
-guile-dbd @strong{[Optional]}. The dbd plugins connect to an actual database server.
+guile-dbd @strong{[Optional]}. The dbd plugins connect to an actual database server. There are three
 @end itemize
+
+of them in the tarball: @code{guile-dbd-mysql}, @code{guile-dbd-sqlite3} and @code{guile-dbd-postgresql}. Build the ones you need, e.g. for MySQL:
 
 @verbatim
 
-cd guile-dbi-guile-dbi-2.1.8/guile-dbd-mysql && ./autogen.sh --no-configure && ./configure && make
+cd guile-dbi-guile-dbi-3.2.0/guile-dbd-mysql && ./autogen.sh --no-configure && ./configure && make
 sudo make install
 @end verbatim
 
-MySQL is used for the examples in this manual. You may find dbd plugins for other databases @emph{here}. The installation process is identical.
+MySQL is used for the examples in this manual. The installation process is identical for the other plugins.
 
 @itemize
 @item
@@ -237,11 +241,16 @@ sudo ldconfig
 libnss (Network Security Services):
 @end itemize
 
-Please follow the [[@url{https://firefox-source-docs.mozilla.org/security/nss/build.html}] official guide]. It's better to install it with your distro's pkg manager.
+Please follow the @uref{https://firefox-source-docs.mozilla.org/security/nss/build.html,official guide}. It's better to install it with your distro's pkg manager.
 
 @strong{Install the latest GNU Artanis:}
 
-,#+begin_src null wget -c @url{http://ftp.gnu.org/gnu/artanis/artanis-latest.tar.bz2} tar xvjf artanis-latest.tar.bz2 cd artanis-latest && ./autogen.sh --no-configure && ./configure && make sudo make install
+@verbatim
+wget -c http://ftp.gnu.org/gnu/artanis/artanis-latest.tar.bz2
+tar xvjf artanis-latest.tar.bz2
+cd artanis-latest && ./autogen.sh --no-configure && ./configure && make
+sudo make install
+@end verbatim
 
 @node For contributors
 @section For contributors
@@ -271,6 +280,7 @@ If you're using application directory, the configure file @code{conf/artanis.con
 
 @menu
 * Config APIs::
+* Cross-Origin Resource Sharing CORS::
 @end menu
 
 @node Config APIs
@@ -297,6 +307,27 @@ To get the current hostname in GNU Artanis environment.
 @verbatim
 (current-myhost)
 @end verbatim
+
+@node Cross-Origin Resource Sharing CORS
+@section Cross-Origin Resource Sharing (CORS)
+@anchor{#cross-origin-resource-sharing-cors}
+By default a browser only lets the page's own origin call GNU Artanis. A front-end dev server, a sandboxed iframe or another trusted site is enabled with @code{server.origins}:
+
+@verbatim
+## The trusted origins besides the site itself, e.g. http://localhost:5173 for a front-end dev server.
+server.origins = http://localhost:5173, https://admin.example.com
+@end verbatim
+
+@itemize
+@item
+An origin is @code{scheme://host[:port]}. The special entry @code{localhost} trusts any @code{localhost}, @code{127.0.0.1} and @code{[::1]} origin whatever its port.
+@item
+For a trusted origin the response carries @code{Access-Control-Allow-Origin} (the origin echoed back, never @code{*}) and @code{Access-Control-Allow-Credentials: true}, so the login session cookie is allowed. An OPTIONS preflight also gets @strong{Access-Control-Allow-Methods} and @strong{Access-Control-Allow-Headers}.
+@item
+An untrusted origin, or a request without Origin, gets no CORS header, so the browser enforces the same-origin policy as usual.
+@end itemize
+
+The same list guards the WebSocket handshake, see @emph{Websocket authentication}.
 
 @node Hello World
 @chapter Hello World
@@ -636,6 +667,7 @@ Hold your horses. ;-)
 * Initialization::
 * Registering handlers for HTTP methods::
 * Emit a Response::
+* Streaming a response::
 * Running the server::
 * Working with Nginx::
 @end menu
@@ -759,6 +791,121 @@ Please read @emph{URL handling}.
 
 [headers] is the custom HTTP headers.
 
+@node Streaming a response
+@section Streaming a response
+@anchor{#streaming-a-response}
+A response body can be sent piece by piece as it's produced, e.g. the output of an LLM:
+
+@verbatim
+(response-emit-stream producer #:status 200 #:headers '() #:on-close #f)
+@end verbatim
+
+@strong{producer} is @code{(lambda (send) ...)}. The handler returns at once, @emph{producer} isn't called yet. It's called after the status and the headers have been sent, then each @code{(send x)} writes @emph{x}, a string or a bytevector, to the client at once, as a chunk. The response ends when @emph{producer} returns. So the body isn't split in advance: it goes out piece by piece, when @emph{producer} has each piece.
+
+@verbatim
+(get "/count"
+  (lambda (rc)
+    (response-emit-stream
+     (lambda (send)
+       (for-each (lambda (i) (send (format #f "line ~a~%" i))) (iota 5)))
+     #:headers '((content-type . (text/plain))))))
+@end verbatim
+
+What the client receives (HTTP/1.1), each chunk is its size in hex, then its data:
+
+@verbatim
+HTTP/1.1 200 OK
+Transfer-Encoding: chunked
+Content-Type: text/plain
+
+7\r\nline 0\n\r\n
+7\r\nline 1\n\r\n
+...
+0\r\n\r\n
+@end verbatim
+
+@itemize
+@item
+The body is sent with @strong{Transfer-Encoding: chunked} to an HTTP/1.1 client, and ended by closing the connection for HTTP/1.0.
+@item
+The status and the headers are sent before @emph{producer} runs, so the client knows the request is taken before the first piece.
+@item
+@code{send} waits while the client doesn't read, so a slow client slows @emph{producer} down instead of piling the body up in memory. A client which doesn't read for @strong{server.writetimeout} is dropped.
+@item
+The status and the headers have been sent when @emph{producer} runs, so an error can't be an error page: if the client has gone, or @emph{producer} throws, the connection is closed before the end of the body, the client knows it's incomplete.
+@item
+@strong{@emph{producer} runs in the server core}, it must never block. Wait for anything else, e.g. the next tokens from an upstream LLM API, with @emph{call-with-runner}, the server goes on serving others meanwhile. Note that a waiting @emph{producer} holds a runner thread (@strong{server.runners}) while it waits.
+@item
+@strong{#:on-close} is a thunk called once when the stream ends, however it ends: @emph{producer} returns or throws, the client has gone, @strong{server.writetimeout}. Release there what @emph{producer} holds, e.g. the upstream connection. If @emph{producer} is waiting for a runner, it's called once the runner is done. It's called in the server core, maybe out of the task, so it mustn't block nor wait (no @code{call-with-runner}).
+@item
+@strong{Don't release them with} @code{dynamic-wind} @strong{in @emph{producer}}: each time the task waits (@code{call-with-runner}, a slow client), it leaves the dynamic extent, so the @emph{after} thunk runs each time. And when the connection is dropped while the task waits, nothing in @emph{producer} runs anymore. See @emph{Asynchronous Runner}.
+@item
+It's only for the Ragnarok server engine.
+@end itemize
+
+Server-Sent Events (text/event-stream) are a stream of events:
+
+@verbatim
+(response-emit-sse producer #:status 200 #:headers '() #:on-close #f)
+(sse-event data #:event #f #:id #f #:retry #f)
+@end verbatim
+
+@code{sse-event} makes an event, @emph{data} may have several lines. A string starting with ":" is a comment, e.g. to keep the connection alive. SSE is the format of the body, the chunks are how the body is sent: the client's HTTP library drops the chunk sizes before its SSE parser, an event doesn't have to be one chunk.
+
+@verbatim
+(get "/tokens"
+  (lambda (rc)
+    (response-emit-sse
+     (lambda (send)
+       (for-each
+        (lambda (token)
+          ;; Generating, in a runner since producer mustn't block.
+          (call-with-runner (lambda () (usleep 500000)))
+          (send (sse-event token #:event "delta")))
+        '("Hello" "," " world" "!"))
+       (send (sse-event "[DONE]"))))))
+@end verbatim
+
+A proxy to an upstream LLM API streaming SSE, each event is sent to the client once it's complete:
+
+@verbatim
+(use-modules (web client) (ice-9 rdelim))
+
+(define (open-upstream body)
+  (call-with-values
+      (lambda ()
+        (http-request "http://llm.example/v1/chat"
+                      #:method 'POST
+                      #:body body
+                      #:headers '((content-type . (application/json)))
+                      #:streaming? #t))
+    (lambda (res port)
+      ;; Unbuffered, otherwise a read of the chunked body waits until its
+      ;; buffer is full, i.e. the whole answer.
+      (setvbuf port 'none)
+      port)))
+
+(post "/chat"
+  (lambda (rc)
+    (let ((upstream #f))
+      (response-emit-sse
+       (lambda (send)
+         (set! upstream
+               (call-with-runner (lambda () (open-upstream (rc-body rc)))))
+         ;; The lines of an event until an empty line.
+         (let lp ((event '()))
+           (let ((line (call-with-runner (lambda () (read-line upstream)))))
+             (cond
+              ((eof-object? line) #t)
+              ((string-null? line)
+               (send (string-append (string-join (reverse event) "\n") "\n\n"))
+               (lp '()))
+              (else (lp (cons line event)))))))
+       #:on-close (lambda () (when upstream (close-port upstream)))))))
+@end verbatim
+
+Behind Nginx, @strong{X-Accel-Buffering: no} is sent with a stream when @strong{server.nginx} is enabled, so Nginx passes it on at once instead of buffering it.
+
 @node Running the server
 @section Running the server
 @anchor{#running-the-server}
@@ -818,6 +965,17 @@ And run GNU Artanis:
 (run #:port 1234)
 @end verbatim
 
+Enable @strong{server.nginx} in the config, then the IP of the client (e.g. for @emph{rate limiting} and the logs) is taken from @strong{X-Real-IP}:
+
+@itemize
+@item
+Nginx must set it with @code{proxy_set_header X-Real-IP $remote_addr;} as above, which replaces any X-Real-IP sent by the client.
+@item
+GNU Artanis must listen on 127.0.0.1 (@strong{host.addr}), otherwise a client could connect to it directly and make up its X-Real-IP.
+@end itemize
+
+A request without X-Real-IP is regarded as coming from its peer.
+
 @node The Art command line
 @chapter The Art command line
 @anchor{#the-art-command-line}
@@ -840,6 +998,8 @@ If you want to set up your site/app in an application directory, and take advant
 art create proj_path
 @end verbatim
 
+The copyright year in the generated files is taken from the @strong{SOURCE_DATE_EPOCH} environment variable when it's set, so a reproducible build can pin it rather than use the current year.
+
 @node art draw
 @section art draw
 @anchor{#art-draw}
@@ -855,6 +1015,7 @@ component list:
   migration
   view
   lib
+  protocol
 
 Options:
   -h, [--help]     # Print this screen
@@ -1058,6 +1219,8 @@ If you want to deny certain methods for security consideration, you may need to 
 (get "/hello/:who" (lambda (rc) (params rc "who")))
 @end verbatim
 
+The values from the path and the query string are percent-decoded before @code{params} returns them, so a UTF-8 path parameter is bound to the decoded string rather than to its @code{%XX} escapes. In the query string a @code{+} is decoded as a space (@code{x-www-form-urlencoded}).
+
 @node Redirecting
 @section Redirecting
 @anchor{#redirecting}
@@ -1138,7 +1301,7 @@ Get the current request body:
 @item
 For a regular HTTP request, the body should be a bytevector;
 @item
-For a Websocket request, the body should be @emph{Websocket frame} as a record-type.
+A Websocket route has no body, its messages are passed to the dispatcher, see @emph{Websocket}.
 @end itemize
 
 @end itemize
@@ -1158,7 +1321,7 @@ Get the current requested HTTP method.
 
 @itemize
 @item
-Get the current DB connection if you've requested one, please checkout @emph{DB shortcut}.
+Get the current DB connection if you've requested one, please checkout @emph{Database connection}.
 @end itemize
 
 @verbatim
@@ -1266,7 +1429,7 @@ If there's any issue prevents GNU Artanis to generate requested result successfu
 Sometimes you may need more complex status page generating. For example, you want to put a random public service advertising when the visitors encountered a 404 (page missing). Then you can do it like this:
 
 @verbatim
-(http-status status-code thunk-handler)
+(http-status-register! status-code thunk-handler)
 @end verbatim
 
 @itemize
@@ -1280,7 +1443,7 @@ Let's see an example:
 
 @verbatim
 ;; You may put this code in any controller module.
-(http-status 404
+(http-status-register! 404
  (lambda ()
    (view-render "psd_404" (the-environment))))
 @end verbatim
@@ -1349,7 +1512,7 @@ Of course, you're free to use or not use these templates. If you want to use the
 (options shortcuts @dots{}) see @emph{Shortcuts} for details.
 @end itemize
 
-@strong{NOTE:} The views template generated by MVC will defaultly announce FreeJS. The reason was well explained in @emph{The Javascript Trap}. It's optional, you may remove it with your free will, but I put it there in the hope that you can support free software with us.
+@strong{NOTE:} The views template generated by MVC will defaultly announce FreeJS. The reason was well explained in @uref{http://www.gnu.org/philosophy/javascript-trap.en.html,The Javascript Trap}. It's optional, you may remove it with your free will, but I put it there in the hope that you can support free software with us.
 
 For more detail about template in Views, please see @emph{Layouts and Rendering in GNU Artanis}.
 
@@ -1548,7 +1711,13 @@ The specific options are:
 @item
 PostgreSQL options
 
-PostgreSQL migration hasn't been supported yet@dots{}patches are welcome.
+PostgreSQL is supported. The abstract field types are mapped as above, and a backend type which isn't abstract is passed to PostgreSQL as the column type. These PostgreSQL types are recognized directly: @code{text}, @code{bytea}, @code{json}, @code{jsonb}, @code{inet}, @code{cidr}, @code{macaddr}, @code{point}, @code{money}, @code{bit}, @code{bit-varying} and @code{name}.
+
+@code{jsonb} is almost always the right choice for JSON: it's indexed and faster to process, while @code{json} keeps the exact input text. @code{vector} is the pgvector type; the backend type @code{vector(N)} fixes the dimension. It requires the extension to be installed in the target database first:
+
+@verbatim
+CREATE EXTENSION IF NOT EXISTS vector;
+@end verbatim
 
 @item
 SQLite3 options
@@ -1572,6 +1741,33 @@ SQLite3 options
 @code{#:auto-increment}
 @item
 @code{#:auto-now-once} for timestamp.
+@end itemize
+
+@item
+Table options
+
+A model definition may also contain table options besides the columns:
+
+@verbatim
+(create-artanis-model
+ person
+ (:deps user)
+ (id bigint (#:not-null))
+ (first_name char-field (#:maxlen 30 #:not-null))
+ (email char-field (#:maxlen 120))
+ (:primary-keys (id))
+ (:indexes (person_name first_name)
+           (#:unique person_email email))
+ (:constrains (person_check email)))
+@end verbatim
+
+@itemize
+@item
+@code{:primary-keys} declares the primary key, one entry per key.
+@item
+@code{:indexes} declares indexes; @code{(#:unique name column ...)} is a unique index. MySQL creates them inline in CREATE TABLE, other backends with separate @code{CREATE [UNIQUE] INDEX IF NOT EXISTS} statements.
+@item
+@code{:constrains} adds a table constraint, rendered as @code{name(arg ...)}.
 @end itemize
 
 @end enumerate
@@ -2040,6 +2236,7 @@ Here, the "html" block is being quoted with the backtick, which in combination w
 * FPRM experimental::
 * SQL Mapping experimental::
 * Plain SQL queries::
+* Handling SQL NULL::
 @end menu
 
 @node DB init hooks
@@ -2061,6 +2258,8 @@ For example, assuming you're using MySQL/MariaDB, and you need to configure it t
 @section DB connection pool
 @anchor{#db-connection-pool}
 GNU Artanis will create a connection pool when you run @code{art work}. Its size is decided by @code{db.poolsize}. The pool is increasing by default for development and test. It is strongly recommended you to set @code{db.pool} to @code{fixed} when you deploy. The increasing pool will cause the effects that is similar to the memory leak. If you set it to fixed, then the request handler will be safely scheduled when there's no available DB connection, and it will be awake when it's available.
+
+A connection is reset with @code{dbi-conn-reset} before it goes back to the pool, so an open transaction, a temporary table or a changed session variable can't leak into the next request. If the reset fails, for example because the backend is gone, the connection is closed and replaced instead of being reused. @code{(recycle-DB-conn conn)} returns a connection explicitly; the shortcuts and FPRM do it for you.
 
 @node Migration
 @section Migration
@@ -2118,6 +2317,52 @@ art migrate down person
 @end verbatim
 
 The table @emph{person} will be dropped.
+
+@menu
+* Modifying a table::
+@end menu
+
+@node Modifying a table
+@subsection Modifying a table
+@anchor{#modifying-a-table}
+A migration may change an existing table with these helpers, which are called inside @code{migrate-up}:
+
+@verbatim
+(add-column tname field-def ...)
+(change-column tname column type)
+(rename-column tname old-column new-column [type])
+(remove-column tname column)
+(change-table tname field-def ...)
+(rename-table old-name new-name)
+(set-row tname . kargs)
+@end verbatim
+
+@itemize
+@item
+@code{add-column} takes complete field definitions, the same shape @code{create-table} uses, one column per definition, e.g.
+@end itemize
+
+@verbatim
+(migrate-up
+ (add-column 'person
+             '(email char-field (#:maxlen 64))
+             '(timezone char-field (#:maxlen 32))))
+@end verbatim
+
+Table options such as @code{:indexes} have no @code{ALTER TABLE ADD COLUMN} equivalent and are ignored.
+
+@itemize
+@item
+@code{change-column} changes the type of @emph{column}, e.g. @code{(change-column 'person 'email "varchar(120)")}. SQLite3 doesn't support it.
+@item
+@code{rename-column} also takes the new type for MySQL, which needs it to rename a column.
+@item
+@code{change-table} re-types several columns at once, and @code{rename-table} renames the table itself.
+@item
+@code{set-row} applies an FPRM @code{'set} to the table.
+@end itemize
+
+@strong{NOTE:} @code{add-index} and @code{remove-index} are reserved, they don't create or drop an index yet.
 
 @node ORM problem
 @section ORM problem
@@ -2211,6 +2456,10 @@ Usage:
 (having #:key val ... [literal string])
 (/or conds ...)
 (/and conds ...)
+(/in #:column (val ...))
+(/exists subquery)
+(/literal string)
+(/id name)
 @end verbatim
 
 For example:
@@ -2225,6 +2474,89 @@ The SQL update command is quite different to SQL grammar. Example:
 @verbatim
 (->sql update 'table set (list (list phone_number "08080001234")) (where #:name "john"))
 @end verbatim
+
+@menu
+* Parameters::
+* Conditions::
+* SELECT::
+* INSERT and upsert::
+* Type annotations::
+* Transactions::
+@end menu
+
+@node Parameters
+@subsection Parameters
+@anchor{#parameters}
+@code{->sql} returns two values by default: the SQL string and the values to bind. Pass the values to the driver so they never become part of the SQL text:
+
+@verbatim
+(let-values (((sql params)
+              (->sql select * from 'Persons (where #:city "Tokyo"))))
+  (DB-get-all-rows (DB-query (DB-open rc) sql #:params params)))
+@end verbatim
+
+The placeholder is generated per DBD: @code{?} for MySQL and SQLite3, and @code{$1, $2, ...} for PostgreSQL. Code which takes only the first value keeps working, since Guile lets a multiple-value return be used as one value. @code{(parameterize ((use-params? #f)) ...)} disables the binding and renders the values into the SQL again.
+
+@node Conditions
+@subsection Conditions
+@anchor{#conditions}
+A keyword may carry a comparison operator: @code{#:age>= 18} becomes @code{age>=?}. @code{<}, @code{>}, @code{<=}, @code{>=} and @code{<>} are recognized. A list value is a group of alternatives joined with @code{or}. @code{/or} and @code{/and} group conditions, @code{/in} is an @code{IN} list, @code{/exists} wraps a subquery, @code{/literal} inserts a string without binding it, and @code{/id} references an identifier (a column, never a value).
+
+@verbatim
+(->sql select * from 'Persons (where #:age>= 18 #:city<> "Tokyo"))
+(->sql select * from 'Persons (where (/in #:id '(1 2 3))))
+(->sql select * from 'Persons
+       (where (/exists (->sql select 1 from 'orders
+                              (where "orders.person_id = persons.id")))))
+@end verbatim
+
+@node SELECT
+@subsection SELECT
+@anchor{#select}
+The select statement supports aliases, joins, subselects, distinct, group by, order by and having:
+
+@verbatim
+(->sql select '(p.name o.total) from 'people 'p
+       join 'orders 'o on "p.id = o.person_id" "")
+(->sql select * from (select * from 'people) as 'adults)
+(->sql select '(city) from 'people group by '(city) order by "city asc")
+(->sql select distinct '(city) from 'people)
+@end verbatim
+
+The trailing empty string of the join form is the rest of the join condition, the condition itself is the string before it.
+
+@node INSERT and upsert
+@subsection INSERT and upsert
+@anchor{#insert-and-upsert}
+@code{on-conflict ... do update} is an upsert. PostgreSQL and SQLite3 (3.24+) use @code{ON CONFLICT (...) DO UPDATE SET col=EXCLUDED.col}; MySQL uses @code{ON DUPLICATE KEY UPDATE col=VALUES(col)} instead. The columns to update default to every inserted column except the conflict target.
+
+@verbatim
+(->sql insert into 'people '(name age) values '("nala" 99)
+       on-conflict '(id) do update)
+;; update only the name:
+(->sql insert into 'people '(name age) values '("nala" 99)
+       on-conflict '(id) do update '(name))
+@end verbatim
+
+@node Type annotations
+@subsection Type annotations
+@anchor{#type-annotations}
+For PostgreSQL, a value may be wrapped with a type annotator, e.g. @code{sql-json}, @code{sql-jsonb}, @code{sql-uuid}, @code{sql-inet}, @code{sql-cidr} or @code{sql-point}, so the placeholder carries a cast. The annotators are src_scheme[:exports code]@{sql-int sql-text sql-bool sql-numeric sql-double sql-real sql-bigint sql-smallint sql-varchar sql-char sql-timestamp sql-date sql-time sql-bytea sql-json sql-jsonb sql-uuid sql-inet sql-cidr sql-macaddr sql-point sql-array@}. @code{(sql-vector (list 1.0 2.0))} builds a pgvector literal. For a type the driver can't bind, @code{make-sql-literal} embeds the text as is.
+
+@node Transactions
+@subsection Transactions
+@anchor{#transactions}
+@code{with-transaction} runs its body in a transaction and rolls it back when the body throws:
+
+@verbatim
+(use-modules (artanis fprm))
+(with-transaction rc
+  (let ((m (map-table-from-DB rc)))
+    (m 'set 'people #:name "nala" #:age 99)
+    (m 'set 'logs #:message "person created")))
+@end verbatim
+
+It returns the value of the body. If the commit itself fails, the fate of the body is unknown and it returns @code{'transaction-status-unknown}; if the body finished but a statement failed, it rolls back and returns @code{'transaction-status-failed}.
 
 @node FPRM experimental
 @section FPRM (experimental)
@@ -2491,6 +2823,58 @@ See some example queries:
 (DB-query (DB-open rc) "UPDATE products SET name = 'High-end Lisp Machine', updated_at = 1749805637 WHERE id = '50f11747-8714-4159-92e5-ff876f96a65a'")
 @end verbatim
 
+A query can be parameterized too, which keeps the values out of the SQL text (SQL injection). Pass them with @code{#:params}:
+
+@verbatim
+(DB-get-all-rows
+ (DB-query (DB-open rc) "SELECT * FROM products WHERE name = ? AND price < ?"
+           #:params '("Lisp Machine" 1000)))
+@end verbatim
+
+The placeholder syntax depends on the DBD, see @emph{SSQL} for the details; SSQL generates the right one for you. @code{(DB-affected-rows conn)} returns the number of rows changed by the last INSERT/UPDATE/DELETE. If the backend closed a connection, DB-query opens a new one before sending the query.
+
+@node Handling SQL NULL
+@section Handling SQL NULL
+@anchor{#handling-sql-null}
+A column whose value is SQL @code{NULL} does not come back as @code{#f}. The guile-dbi DBD drivers encode @code{NULL} as Guile's @code{#<unspecified>}, and GNU Artanis passes that value through unchanged. @code{#<unspecified>} is a @strong{true} value in Scheme, so the obvious empty test is wrong:
+
+@verbatim
+;; WRONG: this branch never runs for a NULL column, because #<unspecified> is true
+(if value "have a value" "is null")
+;; also wrong:
+(if (eq? value #f) "is null" "have a value")
+@end verbatim
+
+This applies to every raw read surface:
+
+@itemize
+@item
+@code{DB-get-all-rows} and @code{DB-get-top-row} return @code{#<unspecified>} for a @code{NULL} cell.
+@item
+An FPRM get returns @code{#<unspecified>} both in @code{#:mode 'raw} (the default) and in @code{#:mode 'getter}. Note that @code{'getter} is a raw @code{assoc-ref}, so it yields @code{#f} @strong{only} when there is no row at all, not when the column is NULL.
+@end itemize
+
+To test for SQL NULL, use @code{unspecified?}:
+
+@verbatim
+(if (unspecified? value) "is null" "have a value")
+@end verbatim
+
+The accessor @code{query-result-ref} is the one place that normalizes @code{NULL} to @code{#f} (and returns the symbol @code{'no-result} when there is no row), so it gives ordinary Scheme falsiness when that is what you want:
+
+@verbatim
+;; rows from (m 'get ... #:mode 'raw); #f when the column is NULL,
+;; 'no-result when there is no row at all.
+(query-result-ref rows "column-name")
+;; pass #:throw-when-no-key? #f to get 'no-such-key instead of an error
+;; when the column is not present:
+(query-result-ref rows "column-name" #:throw-when-no-key? #f)
+@end verbatim
+
+Because @code{#<unspecified>} is truthy it also slips past @code{(or value default)}, and @code{scm->json-string} raises on it; guard possibly-NULL columns before serializing.
+
+@strong{NOTE}: do not make the drivers return @code{#f} for @code{NULL} to "fix" this at the source. That would make SQL @code{NULL} indistinguishable from a boolean @code{FALSE} --- a nullable @code{boolean} column would lose the difference between "NULL" and "false". Keep @code{#<unspecified>} as the NULL encoding and normalize where you use it.
+
 @node RESTful API
 @chapter RESTful API
 @anchor{#restful-api}
@@ -2551,6 +2935,7 @@ Although the registered URL is @code{"article/list"}, the actual API would be @c
 * CSV::
 * XML::
 * SXML::
+* WebAssembly::
 @end menu
 
 @node JSON
@@ -2626,6 +3011,17 @@ You can use SXML to replace XML for exchanging data format. This way saves some 
 (get "/sxml" #:mime 'sxml
      (lambda (rc)
        (:mime rc '((a 1) (b 2)))))
+@end verbatim
+
+@node WebAssembly
+@section WebAssembly
+@anchor{#webassembly}
+@code{#:mime 'wasm} serves @code{application/wasm}:
+
+@verbatim
+(get "/app.wasm" #:mime 'wasm
+     (lambda (rc)
+       (:mime rc (call-with-input-file "pub/app.wasm" get-bytevector-all))))
 @end verbatim
 
 @node Upload files
@@ -2867,23 +3263,10 @@ SQL as @emph{string template}. You can write your own custom SQL string to fetch
 @item
 @code{('basic (lambda (rc user passwd) ...))} init Basic Authentication mode. @emph{user} is the username, and @emph{passwd} is the password.
 @item
-@code{('table table-name username-field passwd-field)} init a common Authentication mode. @strong{The passwd will be encrypted by the default algorithm}.
+@code{('table table-name username-field passwd-field)} init a common Authentication mode. The password in the table must be an Argon2 encoded hash, see @emph{Password hashing}.
 @item
-@code{('table table-name username-field passwd-field crypto-proc)} similar to the above item, but encrypt passwd with crypto-proc.
-@item
-@code{(table-name crypto-proc)}, so the passwd field will be "passwd" and username will be "username" by default.You can encrypt the passwd with crypto-proc.
+@code{('post username-field passwd-field checker)} reads the credentials from the POST body and calls @code{(checker username passwd)}, see @emph{Customized Authentication}.
 @end itemize
-
-Available crypto-proc helper functions listed here:
-
-@verbatim
-(string->md5 <string>)
-(string->sha-1 <string>)
-(string->sha-224 <string>)
-(string->sha-256 <string>)
-(string->sha-384 <string>)
-(string->sha-512 <string>)
-@end verbatim
 
 NOTE: Please make sure that the @code{username-field} and @code{passwd-field} must be the same with the field name specifed in the submit form of you web page code.
 
@@ -2926,16 +3309,7 @@ Let's see a simple example:
             (throw-auth-needed))))
 @end verbatim
 
-Another simple way to provide authentication is to compare the passsword stored in a database table:
-
-@verbatim
-(post "/bauth" #:auth `(basic Person username passwd)
-      (lambda (rc) ... ))
-@end verbatim
-
-NOTE: Assuming @strong{username} and @strong{passwd} are columns of the Person table.
-
-You have to define your own checker with the anonymous function @code{(lambda (rc u p) ...)}. #t to show success, and #f to fail.
+You have to define your own checker with the anonymous function @code{(lambda (rc u p) ...)}. #t to show success, and #f to fail. To check the credentials against a table, write the checker with @code{DB-query} and @code{artanis-passwd-verify}; see the @code{table} mode of @code{#:auth} for the built-in POST equivalent.
 
 APIs:
 
@@ -2964,29 +3338,17 @@ The simplest case is for @emph{String Template}:
 If you save the account data in a database table, then you can use the table mode:
 
 @verbatim
-#:auth `(table ,table-name [,username-field] [,passwd-field] [,salt-field] [,hmac])
+#:auth `(table ,table-name ,username-field ,passwd-field)
 @end verbatim
 
-NOTE: The square-braced @strong{[args]} above are optional.
+The stored password must be an Argon2 encoded hash, not the plain password and not a bare hash. Argon2 embeds the salt and its parameters in the encoded string, so there is no separate salt field. Create the hash when the account is registered:
 
-The default values for the optional items are:
+@verbatim
+(use-modules (artanis security passwd))
+(artanis-passwd-hash "the password") ; => "$argon2id$v=19$m=65536,t=2,p=1$..."
+@end verbatim
 
-@itemize
-@item
-username-field: username
-@item
-passwd-field: passwd
-@item
-salt-field: salt
-@end itemize
-
-TODO: remove the brackets for salt-field, as it says below that it's not optional. And specify whether "optional" means that can be skipped or set to #f to use the default value.
-
-@strong{GNU Artanis requires a salted password, it's not optional.}
-
-So please prepare a field in a table for the salt string. It's your responsibility to generate a salt string, please see @emph{Random String Generator}. When authenticating, please specify the salt field name in the salt-field argument.
-
-For hmac item, please see @emph{HMAC}.
+#:auth verifies it with @code{artanis-passwd-verify}, which compares the encoded hash and the submitted password in constant time. See @emph{Password hashing} for the parameters.
 
 @node Login Authentication
 @section Login Authentication
@@ -3037,7 +3399,16 @@ URL in string, specify the login page URL. For example, @code{#:with-auth "/admi
 @code{'status} will return a 401 page with status code 401, which could be checked by cilent.
 @item
 @strong{Thunk} can be used to generate customized response by users. A thunk is a function without parameter. For example, @code{#:with-auth (lambda () (scm->json-string '((status . 401) (reason . "No auth"))))}. This is useful to customize your protocol in JSON for RESTful API.
+@item
+@code{(token header-name checker)} reads the token from the request header @emph{header-name} and lets the request through when @code{(checker token)} returns a true value, otherwise it answers @strong{401 Unauthorized}.
 @end itemize
+
+@verbatim
+(define api-token "...")
+(get "/api/orders"
+  #:with-auth `(token "X-API-Token" ,(lambda (token) (string=? token api-token)))
+  (lambda (rc) ...))
+@end verbatim
 
 @strong{NOTE:} Different from other @emph{shortcuts}, there's no @code{:with-auth} @strong{apply} for user customized operations inside the handler. If you use @code{#:with-auth}, then all related works are handled by GNU Artanis.
 
@@ -3055,29 +3426,28 @@ This mode will parse and return @strong{username} and @strong{password} by the s
 @node Websocket Authentication
 @section Websocket Authentication
 @anchor{#websocket-authentication}
-See @emph{Websocket authencation}
+See @emph{Websocket authentication}.
 
 @node HMAC
 @section HMAC
 @anchor{#hmac}
-@uref{https://en.wikipedia.org/wiki/HMAC,HMAC} is a hash-based message authentication code. It's dangerous to store the passwd in a raw string. A safer way is to salt then hash with a strong cryptograpic hash function when storing the passwd.
-
-The default salt is a random string got from the operating system. And the default cryptographic hash function is SHA256. You can set your own HMAC function, as in this example:
+@uref{https://en.wikipedia.org/wiki/HMAC,HMAC} is a hash-based message authentication code. It's not used for passwords by @code{#:auth}, which uses @emph{Password hashing}; use HMAC to sign a message or a token with a shared key, e.g. a webhook payload.
 
 @verbatim
-(define (my-hmac passwd salt)
-  (string->sha-512 (format #f "~a-~a-~a" passwd salt (current-time))))
-
-(post "/auth" #:auth `(table user "user" "passwd" "salt" ,my-hmac)
-      ...... )
+(use-modules (artanis security hash))
+(string->hmac-sha-256 key data)
+(string->hmac-sha-1 key data)
+(string->hmac-md5 key data)
+(string->hmac-sha-384 key data)
+(string->hmac-sha-512 key data)
 @end verbatim
 
-The default HMAC function is:
-
-@verbatim
-(define (default-hmac passwd salt)
-  (string->sha-256 (string-append passwd salt)))
-@end verbatim
+@itemize
+@item
+@strong{key} is the shared secret, @strong{data} is a string or a bytevector, and the result is a lowercase hexadecimal string.
+@item
+@code{string->hmac-sha-224} throws, since NSS doesn't guarantee SHA-224.
+@end itemize
 
 For more on hash functions, please refer to @emph{Cryptographic hash functions}.
 
@@ -3296,299 +3666,539 @@ This is related to @emph{SQL-Mapping}, which is still experimental, maybe you sh
 @anchor{#authentication-shortcut}
 See @emph{Authentication}.
 
-@node Websocket Experimental
-@chapter Websocket (Experimental)
-@anchor{#websocket-experimental}
+@node Websocket
+@chapter Websocket
+@anchor{#websocket}
 
 @menu
 * Websocket introduction::
 * Websocket basic usage::
-* Websocket named-pipe::
-* Websocket APIs::
-* Websocket frame::
-* Websocket opcode::
+* Websocket route options::
+* Websocket messages::
+* Websocket sending::
+* Websocket application protocols::
+* Websocket topics::
 * Websocket authentication::
+* Websocket close codes::
+* Websocket configuration::
+* Websocket hooks::
 @end menu
 
 @node Websocket introduction
 @section Websocket introduction
 @anchor{#websocket-introduction}
-Websockets are becoming more and more important for modern web development. GNU Artanis is trying to provide an industrial strength and efficient Websocket implementation. Websockets are important for GNU Artanis's design. Please see @emph{Principles} for more details.
+Websockets are becoming more and more important for modern web development. GNU Artanis provides an @uref{https://tools.ietf.org/html/rfc6455,RFC6455} compliant Websocket implementation, which is served by the Ragnarok server core without blocking, see @emph{Principles}.
+
+In GNU Artanis, @strong{a Websocket route is a connection}: the route handler is called once for each connection after the handshake, and it returns the dispatcher of that connection. The per-connection state lives in the closure of the handler.
+
+To use Websocket, it must be enabled in @code{conf/artanis.conf}, with the Ragnarok server core in edge trigger mode (the defaults):
+
+@verbatim
+server.websocket = true
+server.engine = ragnarok
+server.trigger = edge
+@end verbatim
+
+The server refuses to start if a route uses @code{#:websocket} but Websocket isn't enabled.
 
 @node Websocket basic usage
 @section Websocket basic usage
 @anchor{#websocket-basic-usage}
-In GNU Artanis, a Websocket handling is triggered by setting it on a specific URL. You should use @code{#:websocket} to configure the Websocket. Here's the API definition:
-
-@verbatim
-#:websocket (proto protocol-name ['inexclusive])
-@end verbatim
-
-@strong{'inexclusive} is optional. By default, each Websocket connection only servs one client. However, sometimes we do need to multicast the messages to several clients. Enable @strong{'inexclusive} is the easiest way, but it may cause the similar issue to file-description-leaking. There're two suggestions:
-
-@itemize
-@item
-Set and check security token to prevent malicious programs establish massive connections.
-@item
-If you want to do muticasting as in pub/sub, then use different token or named-pipe to subscribe. And maintain a subscribers table for multicasting.
-@end itemize
-
-Here's a simple example for common cases:
+Here's an echo server:
 
 @verbatim
 (use-modules (artanis artanis))
 
-(get "/echo" #:websocket '(proto echo)
+(get "/echo" #:websocket 'raw
      (lambda (rc)
-       (:websocket rc 'payload)))
+       (lambda (conn msg) (ws-send conn msg))))
 
 (run #:port 3000)
 @end verbatim
 
-In this simple test, we choose the simplest @strong{echo} protocol of the Websocket. This will return back the string sent from the client. Let's also write a simple javascript function for the web frontend:
+A procedure returned by the handler is the short form of @emph{on-message}. The full form is a dispatcher:
 
 @verbatim
-function WebSocketTest()
-{
-    if ("WebSocket" in window)
-    {
-        document.write("<p>WebSocket is supported by your Browser!</p>");
-
-        // Let us open a web socket
-        var ws = new WebSocket("ws://localhost:3000/echo");
-
-        ws.onopen = function()
-        {
-            // Web Socket is connected, send data using send()
-            ws.send("hello world");
-            document.write("<p>Message is sent...</p>");
-        };
-
-        ws.onmessage = function (evt)
-        {
-            var received_msg = evt.data;
-            document.write("<p>hello welcome...</p>");
-        };
-
-        ws.onclose = function()
-        {
-            // websocket is closed.
-            document.write("<p>Connection is closed...</p>");
-        };
-
-        window.onbeforeunload = function(event) {
-            socket.close();
-        };
-    }
-    else
-    {
-        // Your browser doesn't support WebSockets
-        document.write("<p>WebSocket NOT supported by your Browser!</p>");
-    }
-}
-@end verbatim
-
-@node Websocket named-pipe
-@section Websocket named-pipe
-@anchor{#websocket-named-pipe}
-Artanis provides the named-pipe based on Websocket, which is very useful to interact between the client and server. @emph{NOTE: The Websocket named-pipe is very useful to implement server-push messaging.}
-
-Here is the critical API:
-
-@verbatim
-(named-pipe-subscribe <route-context>)
-@end verbatim
-
-Let's try a simple example:
-
-@verbatim
-(get "/robot" #:websocket '(proto echo) named-pipe-subscribe)
-@end verbatim
-
-Here we register a WebAPI named @code{"/robot"}, and configure it a Websocket API by @code{#:websocket '(proto echo)}. As you may see, we specify its protocol to a simple echo protocal, it is to say, it will redirect what it receives. Each time it receives a message, it will redirect the message to the specified named-pipe, and the subscriber of that named-pipe will get the message instantly. The name of the pipe is specified by the client like this:
-
-@verbatim
-var ws = new WebSocket("ws://localhost:3000/robot?artanis_named_pipe=robot-1");
-@end verbatim
-
-The query-string @code{"artanis_named_pipe"} is a special key in Artanis, you MUST use this key to specify the pipe name. Here we specify the pipe name as @code{"robot-1"}.
-
-Now we setup the named-pipe, however, we still need to setup another WebAPI to let the client send message:
-
-@verbatim
-(get "/welcome/:whom/:what" #:websocket 'send-only
+(get "/room/:id" #:websocket 'raw
      (lambda (rc)
-       (:websocket rc 'send (params rc "whom") (params rc "what"))
-       "ok"))
+       (let ((room (params rc "id")))
+         (ws-dispatcher
+          #:on-open (lambda (conn) (join-room! room conn))
+          #:on-message (lambda (conn msg)
+                         (ws-send conn (string-append room ":" (ws-message-text msg))))
+          #:on-close (lambda (conn code reason) (leave-room! room conn))))))
 @end verbatim
-
-The configure @code{"#:websocket 'send-only"} means this API is only for sending, so that it's half-duplex. And another critical Websocket API here:
-
-@verbatim
-(:websocket <route-context> 'send <pipe-name> <data>)
-@end verbatim
-
-Each time you send data from the WebAPI, for example:
-
-@verbatim
-curl localhost:3000/welcome/robot-1/nala
-@end verbatim
-
-In our simple example of @uref{https://gitlab.com/NalaGinrut/artanis/blob/master/examples/websocket-named-pipe.html,Websocket named-pipe test}, you should run The named-pipe will receive the message @code{"nala"}, and the page on the browser will print @code{"hello welcome...nala"} instantly.
-
-@node Websocket APIs
-@section Websocket APIs
-@anchor{#websocket-apis}
-@strong{NOTE: The Websocket is in a very preliminary stage. It only support echo.}
-
-@menu
-* Websocket configuration::
-* Websocket application::
-@end menu
-
-@node Websocket configuration
-@subsection Websocket configuration
-@anchor{#websocket-configuration}
-
-@verbatim
-#:websocket `(proto ,protocol_name)
-@end verbatim
-
-@strong{protocol_name} can be:
 
 @itemize
 @item
-@strong{'echo} for a simple echo test. @strong{NOTE:} More protocols will be added in the future.
+@emph{on-open} @code{(conn)} is called once, before any message. It's optional.
+@item
+@emph{on-message} @code{(conn msg)} is called for each message, one at a time.
+@item
+@emph{on-close} @code{(conn code reason)} is called once when the connection is closed, whoever closes it. It's optional.
+@end itemize
+
+Any other return value of the handler closes the connection with 1011.
+
+And the javascript for the web frontend:
 
 @verbatim
-#:websocket simple_pattern
+const ws = new WebSocket("ws://localhost:3000/echo");
+ws.onopen = () => ws.send("hello world");
+ws.onmessage = (evt) => console.log(evt.data);
+ws.onclose = (evt) => console.log("closed", evt.code, evt.reason);
 @end verbatim
 
-@strong{simple_pattern} can be:
+@node Websocket route options
+@section Websocket route options
+@anchor{#websocket-route-options}
+
+@verbatim
+#:websocket 'raw
+#:websocket '(raw #:overflow reject)
+#:websocket '(proto protocol-name)
+#:websocket '(proto protocol-name #:overflow close)
+#:websocket '(raw #:msgrate 10 #:pingrate 1)
+@end verbatim
 
 @itemize
 @item
-@strong{#t} or @strong{'raw} will enable a WebSocket on this URL without specifying the protocol. So you will get the raw data from the decoded payload.
-
-@verbatim
-#:websocket `(redirect ,ip/usk)
-@end verbatim
-
+@strong{'raw} (or @strong{#t}): messages are passed to the handler as they are, see @emph{Websocket messages}.
+@item
+@strong{'(proto protocol-name)}: messages are decoded and encoded with the application protocol, see @emph{Websocket application protocols}.
+@item
+@strong{#:overflow} decides what to do when the outbound queue of a connection is full, see @emph{Websocket sending}:
+@itemize
+@item
+@strong{reject} (default): the message is dropped, @code{ws-send} returns @code{'overflow};
+@item
+@strong{close}: the peer is regarded as a slow consumer, the connection is closed with 1008.
 @end itemize
 
-This is used for redirecting a Websocket stream to another address. ip/usk is an ip or a unix-socket. The string regexp pattern has to match:
+@item
+@strong{#:msgrate n} is the messages per second the peer may send on a connection, with a burst of twice as many. Over it, the connection is closed with 1008. It overrides @strong{websocket.msgrate}, 0 means no limit.
+@item
+@strong{#:pingrate n} is the pings per second the peer may send, including the ones between the fragments of a message. It overrides @strong{websocket.pingrate}, 0 means no limit.
+@end itemize
+
+Other options of the route:
 
 @itemize
 @item
-@code{^ip://(?:[0-9]@{1,3}\\.)@{3@}[0-9]@{1,3@}(:[0-9]@{1,5@})?$@}
-
+@code{#:timeout seconds} is the idle timeout of the connections of this route, it overrides @strong{websocket.timeout}. 0 means no timeout.
 @item
-@code{^unix://[a-zA-Z-_0-9]+\\.socket$}
-
-@verbatim
-#:websocket `(proxy ,protocol)
-@end verbatim
-
+@code{#:with-auth} authenticates the handshake, see @emph{Websocket authentication}.
+@item
+@code{#:rate-limit '(key capacity period)} limits the handshakes, a handshake over it is answered with 429, see @emph{Rate limiting}.
 @end itemize
 
-Setup a proxy with a specific protocol handler. Unlike the regular proxy approach, the proxy in Artanis doesn't need a listening port. Since it's always 80/443 or a custom port. The client has to have websocket support. And be able to access the specified URL to establish a websocket connection. The rest is the same as with a regular proxy.
+@strong{NOTE:} @code{#:websocket '(redirect ip/usk)} (a tunnel to a service port on the server) and @code{#:websocket '(proxy protocol)} aren't implemented yet, they're errors when the route is defined.
 
-@end itemize
-
-@node Websocket application
-@subsection Websocket application
-@anchor{#websocket-application}
+@node Websocket messages
+@section Websocket messages
+@anchor{#websocket-messages}
+On a @strong{'raw} route, @emph{on-message} gets a ws-message:
 
 @verbatim
-(:websocket <route-context> command)
+(ws-message? msg)
+(ws-message-type msg)      ; 'text or 'binary
+(ws-message-text? msg)
+(ws-message-binary? msg)
+(ws-message-text msg)      ; the string of a text message
+(ws-message-payload msg)   ; the bytevector of the whole message
 @end verbatim
-
-@strong{command} can be:
 
 @itemize
 @item
-@strong{'payload} to get the decoded data from the client. It's decoded from Websocket frame automatically. So you don't have to parse the frame.
+A text message has been checked as valid UTF-8, an invalid one closes the connection with 1007.
+@item
+Fragmented messages are reassembled, and ping/pong/close frames are handled by GNU Artanis.
+@item
+The payload bytevector belongs to the handler.
 @end itemize
 
-@node Websocket frame
-@section Websocket frame
-@anchor{#websocket-frame}
-GNU Artanis provides a Websocket data frame struct, as defined in @uref{https://tools.ietf.org/html/rfc6455,RFC6455}.
-
-The frame will not be decoded or parsed into a record-type, but will be kept as the binary frame read from the client, and use bitwise operations to fetch fields. This kind of `lazy' design saves much time as it doesn't parse unused fields, and makes it easier to redirect without any serialization. If users want to get a certain field, Artanis provides APIs for fetching them. Users can decide how to parse the frames by themselves, which we think is more efficient.
-
-Here are the APIs you can use:
+@node Websocket sending
+@section Websocket sending
+@anchor{#websocket-sending}
 
 @verbatim
-(websocket-frame? <websocket-frame>)
+(ws-send conn data #:key (type #f) (raw #f))
 @end verbatim
 
-@verbatim
-;; parser: bytevector -> custom data frame
-(websocket-frame-parser <websocket-frame>)
-@end verbatim
-
-@strong{websocket-frame-parser} is the registered reader for the protocol specified by the @code{#:websocket} configuration. The protocol is customizable based on protobuf. @emph{NOTE: Custom protocols support hasn't been implemented yet.}
-
-@verbatim
-(websocket-frame-head <websocket-frame>)
-(websocket-frame-final-fragment? <websocket-frame>)
-(websocket-frame-opcode <websocket-frame>)
-(websocket-frame-payload <websocket-frame>)
-(websocket-frame-mask <websocket-frame>)
-@end verbatim
-
-To get the Websocket frame information. See @uref{https://tools.ietf.org/html/rfc6455#page-27,Data framing} for details.
+On a @strong{'raw} route, @emph{data} can be:
 
 @itemize
 @item
-@strong{head} returns the first 2 bytes in the data frame.
+a string, sent as a text message encoded in UTF-8;
 @item
-@strong{final-fragment} returns true if it's the last frame in a session.
+a ws-buffer, sent as a binary message;
 @item
-@strong{opcode} returns the opcode in the frame. Refer to @emph{Websocket opcode}.
-@item
-@strong{payload} returns the actual encoded data.
-@item
-@strong{mask} returns the frame mask.
+a ws-message, e.g. a received message to forward it as it is.
 @end itemize
 
-@node Websocket opcode
-@section Websocket opcode
-@anchor{#websocket-opcode}
-Opcode defines the interpretation of "Payload data". If an unknown opcode is received, the receiving endpoint's WebSocket connection will fail.
+@code{#:type 'text} or @code{#:type 'binary} overrides the type. On a @strong{'(proto X)} route, @emph{data} is an object encoded by X, see @emph{Websocket application protocols}.
+
+It returns:
+
+@itemize
+@item
+@code{#t} if the message is queued;
+@item
+@code{'overflow} if the outbound queue is full, see @strong{#:overflow};
+@item
+@code{'closed} if the connection is closing or closed.
+@end itemize
+
+@code{ws-send} never writes to the socket, it puts the message into the outbound queue of the connection, and wakes the connection up. So it can be called from anywhere: the handler, an HTTP handler, or another thread (e.g. a runner). The connection itself is the only writer of its socket.
+
+To close a connection:
 
 @verbatim
-;;  check if it's a continuation frame
-(is-continue-frame? opcode)
-
-;;  check if it's text frame
-(is-text-frame? opcode)
-
-;; check if it's binary frame
-(is-binary-frame? opcode)
-
-;; check if it's control frame
-(is-control-frame? opcode)
-(is-non-control-frame? opcode)
-
-;;  websocket requires closing
-(is-close-frame? opcode)
-
-;;  check if it's a ping frame
-(is-ping-frame? opcode)
-
-;;  check if it's a pong frame
-(is-pong-frame? opcode)
-
-;;  %xB-F are reserved for further control frames
-(is-reserved-frame? opcode)
+(ws-close! conn #:key (code 1000) (reason #f))
 @end verbatim
+
+The close frame is queued after the messages sent before, nothing can be sent afterwards.
+
+Binary data is sent from a ws-buffer, whose bytevector is never exposed:
+
+@verbatim
+(make-ws-buffer size)
+(string->ws-buffer str)
+(bytevector->ws-buffer bv [start count])
+(ws-buffer-length buf)
+(ws-buffer-u8-set! buf index value)
+(ws-buffer-put! buf offset src-bv [start count])
+(ws-buffer-frozen? buf)
+@end verbatim
+
+Once a ws-buffer is sent, it's frozen and can't be modified anymore, since it may still be waiting in the queue. But it can be sent many times, e.g. to broadcast one message to many connections without copying it.
+
+@strong{NOTE:} While @emph{on-message} runs, including a @code{call-with-runner} in it, the connection doesn't read, doesn't answer pings, and doesn't write its queue. So a runner is a backpressure on the input, and what's sent meanwhile goes out when @emph{on-message} returns.
+
+@strong{NOTE:} @emph{on-close} may be called out of the connection, e.g. when the peer has gone or the server is quitting, so it must not do any I/O that may suspend (e.g. DB queries). Use it to release in-memory state.
+
+@node Websocket application protocols
+@section Websocket application protocols
+@anchor{#websocket-application-protocols}
+An application protocol is the codec of the messages of a route, so that the handler deals with objects only. Each protocol is one file in @strong{app/protocols}, named after the protocol, for example @code{app/protocols/chat.scm}:
+
+@verbatim
+(define-ws-protocol chat
+  #:type 'text
+  #:decode (lambda (bv) (json-string->scm (utf8->string bv)))
+  #:encode (lambda (obj) (string->utf8 (scm->json-string obj))))
+@end verbatim
+
+To create one:
+
+@verbatim
+art draw protocol chat
+@end verbatim
+
+@itemize
+@item
+@strong{#:type} is the frame type of the messages:
+@itemize
+@item
+@strong{'text} or @strong{'binary}: a message of the other type closes the connection with 1003. @emph{decode} is @code{bytevector -> object}, @emph{encode} is @code{object -> bytevector}.
+@item
+@strong{'any}: the frame type isn't checked, @emph{decode} gets the ws-message, and @emph{encode} returns anything @code{ws-send} takes on a @strong{'raw} route.
+@end itemize
+
+@item
+The file is the module @code{(app protocols chat)}. (rnrs bytevectors) and (artanis third-party json) are imported, import anything else after @code{define-ws-protocol}. A big parser should be put in @strong{lib/} and imported, there's no sub-directory in @strong{app/protocols}.
+@item
+The arguments are evaluated where @code{define-ws-protocol} is, so a name imported or defined after it can only be used inside a lambda.
+@item
+@code{art work} loads @strong{app/protocols} before the models and controllers, and the protocol is registered once, shared by all the connections of its routes. Keep per-connection state in the closure of the handler.
+@item
+@strong{echo} is a builtin protocol (@strong{'any} with the identity codec), an application protocol can't take its name.
+@end itemize
+
+Then use it on a route:
+
+@verbatim
+(get "/room/:id" #:websocket '(proto chat)
+     (lambda (rc)
+       (lambda (conn obj)
+         (ws-send conn `(("room" . ,(params rc "id"))
+                         ("text" . ,(assoc-ref obj "text")))))))
+@end verbatim
+
+@itemize
+@item
+@emph{on-message} gets the object decoded by the protocol, a decode error closes the connection with 1007.
+
+@item
+@code{ws-send} encodes the object in the context of its caller, so an encode error is thrown to the caller (from @emph{on-message}, it closes the connection with 1011).
+
+@item
+The client must request the protocol in the handshake, otherwise the handshake is rejected with 400:
+
+@verbatim
+const ws = new WebSocket("ws://localhost:3000/room/7", "chat");
+@end verbatim
+
+@item
+The server refuses to start if a route uses a protocol which is neither builtin nor in @strong{app/protocols}.
+
+@end itemize
+
+To send one object to many connections of a protocol, encode it once:
+
+@verbatim
+(ws-pre-encode protocol-name-or-conn obj)
+@end verbatim
+
+The result can be sent by @code{ws-send} to any connection of that protocol. @code{(ws-send conn x #:raw #t)} bypasses the protocol, e.g. for debugging.
+
+@node Websocket topics
+@section Websocket topics
+@anchor{#websocket-topics}
+Topics are a simple publish/subscribe to reach connections from anywhere, e.g. to push notifications. A topic is a string chosen by the server, e.g. @code{"user:42"} or @code{"room:7"}.
+
+@verbatim
+(ws-subscribe! conn topic #:key (exclusive? #f))
+(ws-unsubscribe! conn topic)
+(ws-publish topic obj)   ; returns the number of subscribers it's queued for
+(ws-subscribers topic)   ; the list of connections
+(ws-topics-of conn)      ; the list of topics
+@end verbatim
+
+For example:
+
+@verbatim
+(get "/notify" #:websocket 'raw #:with-auth 'status
+     (lambda (rc)
+       (let ((uid (get-user-id rc))) ; e.g. from the session
+         (ws-dispatcher
+          #:on-open (lambda (conn) (ws-subscribe! conn (string-append "user:" uid)))
+          #:on-message (lambda (conn msg) #t)))))
+
+;; Elsewhere, e.g. in an HTTP handler after an order is paid:
+(ws-publish (string-append "user:" uid) "paid")
+@end verbatim
+
+@itemize
+@item
+Only a connection authenticated at its handshake (its route has @code{#:with-auth}) can subscribe. The topic must be chosen by the server, never taken from the client as it is.
+@item
+A connection can subscribe to @strong{websocket.maxtopics} topics at most.
+@item
+@code{ws-publish} calls @code{ws-send} for each subscriber, so the message is encoded by the protocol of each connection (once per protocol). It can be called from any thread.
+@item
+@code{#:exclusive? #t} makes the connection the only subscriber of the topic: the other subscribers are closed with 4001 "Replaced", e.g. a user can be online in one place only. Don't use it if several connections of a user should get the messages, e.g. several browser tabs.
+@item
+A connection is unsubscribed from all its topics when it's closed.
+@end itemize
 
 @node Websocket authentication
 @section Websocket authentication
 @anchor{#websocket-authentication-1}
-The Websocket authentication hasn't been unsupported yet.
+The handshake is authenticated by @code{#:with-auth} of the route, see @emph{Authenticate checking}. The user logs in by HTTP first, then the browser sends the session cookie with the handshake.
+
+@verbatim
+(get "/secure" #:websocket 'raw #:with-auth 'status
+     (lambda (rc) (lambda (conn msg) (ws-send conn msg))))
+@end verbatim
+
+@itemize
+@item
+A failed authentication rejects the handshake with 401, whatever the option of @code{#:with-auth} is, since a browser can't see the response of a failed handshake.
+@item
+Messages are not authenticated again. The session is checked periodically, and the connection is closed with 1008 once the session isn't valid anymore (expired, logged out, @dots{}).
+@item
+The @strong{Origin} of the handshake must be the same origin as the site, or one of @strong{server.origins}, otherwise the handshake is rejected with 403. It prevents other sites from opening an authenticated connection on behalf of the user. A request without Origin is not from a browser, so it's accepted.
+@end itemize
+
+@node Websocket close codes
+@section Websocket close codes
+@anchor{#websocket-close-codes}
+@multitable {4001} {invalid UTF-8 in a text message, or the application protocol can't decode} 
+@headitem 
+Code
+ @tab When
+@item 
+1000
+ @tab @code{ws-close!} by default
+@item 
+1001
+ @tab idle timeout, or the server is closing the connection
+@item 
+1002
+ @tab protocol error of the peer, e.g. an unmasked frame
+@item 
+1003
+ @tab a frame type the application protocol doesn't take
+@item 
+1005
+ @tab the peer sent a close frame without code (for @emph{on-close} only)
+@item 
+1006
+ @tab the peer has gone without a close frame (for @emph{on-close} only)
+@item 
+1007
+ @tab invalid UTF-8 in a text message, or the application protocol can't decode
+@item 
+1008
+ @tab the session is gone, an invalid fragment, #:overflow close, too many
+@item 
+messages or pings (#:msgrate, #:pingrate)
+@item 
+1009
+ @tab a frame or a message is too big
+@item 
+1011
+ @tab an error of the handler or the dispatcher
+@item 
+4001
+ @tab replaced by an exclusive subscriber of a topic
+@end multitable
+
+An error of the handler with @code{(throw 'artanis-err status ...)} closes the connection with 1011 for 5xx, 1009 for 413, and 1008 for other 4xx. A connection is never answered with an HTTP error after the handshake.
+
+@node Websocket configuration
+@section Websocket configuration
+@anchor{#websocket-configuration}
+
+@verbatim
+## The maximum payload size of a single incoming frame in bytes, a larger frame is closed with 1009.
+websocket.maxpayload = 1048576
+## The minimum payload size of a non-final fragment in bytes, against floods of tiny fragments (1008). 0 disables it.
+websocket.minpayload = 0
+## The payload size of each fragment of an outgoing message in bytes. 0 means no fragmentation.
+websocket.fragment = 0
+## The maximum size of a whole incoming message in bytes, after reassembling (1009).
+websocket.maxsize = 4194304
+## The maximum number of fragments of an incoming message (1008). 0 means no limit.
+websocket.maxfragments = 65536
+## The maximum bytes waiting to be sent on a connection, see #:overflow. 0 means no limit.
+websocket.maxqueue = 1048576
+## The messages per second a peer may send on a connection, with a burst of twice as many (1008). 0 means no limit.
+websocket.msgrate = 100
+## The pings per second a peer may send on a connection, with a burst of twice as many (1008). 0 means no limit.
+websocket.pingrate = 5
+## The maximum number of topics a connection can subscribe to. 0 means no limit.
+websocket.maxtopics = 10
+## The idle timeout in seconds, counted from the last data of the peer. 0 means no timeout.
+websocket.timeout = 64
+## The trusted origins besides the site itself, e.g. http://localhost:5173 for a front-end dev server.
+server.origins =
+@end verbatim
+
+The defaults are fine for most cases.
+
+@node Websocket hooks
+@section Websocket hooks
+@anchor{#websocket-hooks}
+
+@verbatim
+;; proc: (request client) -> ANY, after the 101 response.
+(run-after-websocket-handshake! proc)
+;; proc: () -> ANY, once for each closed connection.
+(run-after-websocket-close! proc)
+@end verbatim
+
+They're global hooks, use @emph{on-open} and @emph{on-close} of the dispatcher for a route.
+
+@node Limits and rate limiting
+@chapter Limits and rate limiting
+@anchor{#limits-and-rate-limiting}
+GNU Artanis protects itself at the protocol and the application level, it works with or without Nginx in front. The network level (SYN floods, TLS, bandwidth) is left to the kernel or to a proxy.
+
+The defaults are suitable for most cases, don't change them without a reason.
+
+@menu
+* Request limits::
+* Rate limiting::
+* Limits of WebSocket::
+@end menu
+
+@node Request limits
+@section Request limits
+@anchor{#request-limits}
+
+@verbatim
+## The size of a request in bytes, including its request line, headers and body.
+upload.size = 5242880
+## The time in seconds to read a request. 0 means no limit.
+server.readtimeout = 30
+## The time in seconds a response may wait for the client to read it. 0 means no limit.
+server.writetimeout = 30
+## The maximum number of connections served at the same time. 0 means ulimit -n minus 64.
+server.maxconns = 0
+@end verbatim
+
+@itemize
+@item
+@strong{upload.size} limits the whole request, so the headers can't be filled with large data either. Over it, the request is answered with @strong{414 URI Too Long} (the request line), @strong{431 Request Header Fields Too Large} (the headers) or @strong{413 Content Too Large} (the body).
+@item
+@strong{server.readtimeout}: the request line and the headers must arrive within it, and the body must not stop coming for that long, otherwise it's @strong{408 Request Timeout}. Unlike @strong{server.timeout}, it's not refreshed by every byte, so a client can't hold a connection by sending a byte now and then. A kept-alive connection may still wait @strong{server.timeout} for its next request.
+@item
+@strong{server.writetimeout}: when the client doesn't read the response for that long, the connection is dropped, so a client which stops reading (e.g. a stream or a large response) can't hold it. It's not refreshed by every byte the client reads, but by each write which has been done.
+@item
+@strong{server.maxconns}: a new connection over it is answered with @strong{503 Service Unavailable} and closed at once, so the server never runs out of file descriptors.
+@item
+A body is framed by @strong{Content-Length} or @strong{Transfer-Encoding: chunked}. A request which could be framed differently by a proxy in front (request smuggling) is @strong{400 Bad Request}: both of them, Transfer-Encoding in HTTP/1.0, chunked not being the last coding, or different Content-Length values. Other transfer codings are @strong{501 Not Implemented}.
+@end itemize
+
+The connection is closed after any of these errors.
+
+@node Rate limiting
+@section Rate limiting
+@anchor{#rate-limiting}
+
+@verbatim
+#:rate-limit '(key capacity period)
+@end verbatim
+
+A route option allowing @emph{capacity} requests per @emph{period} seconds for each @emph{key}, with a burst of @emph{capacity}. A request over it is answered with @strong{429 Too Many Requests} and @strong{Retry-After}. @emph{key} is:
+
+@itemize
+@item
+@strong{ip}: the IP of the client, see @emph{Working with Nginx};
+@item
+@strong{session}: the session of the client if it's valid (the route needs #:session or #:with-auth), otherwise the IP, so a client can't get a new limit by sending a made-up session id;
+@item
+a procedure @code{(lambda (rc) ...)} returning the key, e.g. the user, or #f for the IP.
+@end itemize
+
+@verbatim
+;; 10 requests per second for each IP
+(get "/api/orders" #:rate-limit '(ip 10 1)
+  (lambda (rc) ...))
+;; 60 requests per minute for each session
+(post "/api/chat" #:with-auth 'status #:rate-limit '(session 60 60)
+  (lambda (rc) ...))
+@end verbatim
+
+@itemize
+@item
+It's checked before #:with-auth, so it's cheap to reject, but the request has been read. It's a quota of the route, a flood of connections is limited by @strong{server.maxconns} and @strong{server.readtimeout}, or by Nginx in front.
+@item
+On a WebSocket route it limits the handshakes, see @emph{Websocket route options}.
+@item
+A procedure key comes before #:with-auth, a key taken from the request must be checked, otherwise a client may make up keys.
+@item
+The keys of each route are limited by @strong{server.ratelimitkeys} (100000), so a client changing its key can't fill the memory. When it's full, the idle keys are dropped, and if there's still no room, a new key is over the limit.
+@item
+The counts are in the process: several instances of a server don't share them.
+@end itemize
+
+The token buckets are available as well:
+
+@verbatim
+(use-modules (artanis rate-limit))
+(define limiter (make-rate-limiter capacity period))
+(rate-limiter-take! limiter key) ; => #t, or the seconds to wait
+(define bucket (make-token-bucket capacity period))
+(token-bucket-take! bucket)      ; => #t, or the seconds to wait
+@end verbatim
+
+@node Limits of WebSocket
+@section Limits of WebSocket
+@anchor{#limits-of-websocket}
+The frames and the messages of a WebSocket peer are limited by the @emph{Websocket configuration}, and its rates by @strong{websocket.msgrate} and @strong{websocket.pingrate}, see @emph{Websocket route options}.
 
 @node Ragnarok server core
 @chapter Ragnarok server core
@@ -3846,7 +4456,7 @@ Sometimes you may want to execute a long-running blocking task, such as an I/O-b
 Here's the API:
 
 @verbatim
-(call-with-runner thunk)
+(call-with-runner thunk [#:timeout seconds])
 @end verbatim
 
 @itemize
@@ -3854,12 +4464,20 @@ Here's the API:
 @strong{@strong{thunk}} means nullary function, say, @code{(lambda () ...)}
 @item
 It returns the result of thunk directly.
+@item
+@code{#:timeout} is the maximum number of seconds to wait for the runner, @strong{server.timeout} by default. 0 or @code{#f} means no limit. When it passes, the task gives up waiting and throws, while the runner keeps running to completion in the background.
 @end itemize
 
 @node Asynchronous Runner principle
 @section Asynchronous Runner principle
 @anchor{#asynchronous-runner-principle}
 The thunk will be executed in a new thread, ensuring that the server core remains unblocked. This means that no matter how many tasks you run, they will not affect the performance of the server core. However, it's important to note that running too many tasks can degrade the overall performance of the operating system.
+
+The number of runner threads is set by @strong{server.runners} in the configuration, and the queue of waiting tasks holds at most @strong{server.maxconns} tasks, so pending runners can't grow without bound.
+
+The thunk runs in a runner thread with blocking I/O: a read or a write in it waits in that thread, it never suspends any task. While the thunk runs, the task calling @code{call-with-runner} is suspended, and the server core serves others. A call of @code{call-with-runner} in a runner just runs the thunk.
+
+@strong{NOTE:} Suspending a task leaves its dynamic extent, so a @code{dynamic-wind} around @code{call-with-runner} (or around anything which may wait, like writing to a slow client) runs its @emph{after} thunk each time the task waits, and its @emph{before} thunk each time it's resumed. Don't use it to release resources in a handler, see #:on-close of @emph{response-emit-stream}.
 
 @node Asynchronous Runner Example
 @section Asynchronous Runner Example
@@ -3903,7 +4521,10 @@ now I'm done.
 @menu
 * String Template::
 * Random String Generator::
+* UUID::
+* Password hashing::
 * Cryptographic hash functions::
+* Encryption and random bytes::
 * Stack & Queue::
 * Useful string operation::
 * Time operation tool::
@@ -3947,18 +4568,55 @@ For example:
 Get random string from @code{/dev/urandom}.
 
 @verbatim
-(get-random-from-dev #:length 8 #:uppercase #f)
+(get-random-from-dev #:length 8 #:uppercase #f #:bv? #f)
 @end verbatim
+
+@itemize
+@item
+@code{#:length} is the number of hexadecimal characters, 8 by default.
+@item
+@code{#:uppercase} returns uppercase hex.
+@item
+@code{#:bv? #t} returns a bytevector of @code{length/2} bytes instead of a hex string.
+@end itemize
+
+@node UUID
+@section UUID
+@anchor{#uuid}
+
+@verbatim
+(gen-uuid)
+;; ==> "50f11747-8714-4159-92e5-ff876f96a65a"
+@end verbatim
+
+It returns a random RFC 4122 version 4 UUID. On Linux it reads /proc/sys/kernel/random/uuid, otherwise it falls back to /dev/urandom.
+
+@node Password hashing
+@section Password hashing
+@anchor{#password-hashing}
+The functions require the @uref{https://gitlab.com/NalaGinrut/artanis/blob/master/artanis/security/passwd.scm,(artanis security passwd)} module and libargon2.
+
+@verbatim
+(use-modules (artanis security passwd))
+(artanis-passwd-hash password)           ; => "$argon2id$v=19$m=65536,t=2,p=1$..."
+(artanis-passwd-verify encoded password) ; => #t or #f
+@end verbatim
+
+The defaults are Argon2id with t-cost 2, m-cost 65536 (64 MiB), parallelism 1, a 32-byte hash and a random 16-byte salt. The salt and the parameters are stored in the encoded string, so only that string has to be kept. This is what @code{#:auth} uses, see @emph{Common Authentication}.
 
 @node Cryptographic hash functions
 @section Cryptographic hash functions
 @anchor{#cryptographic-hash-functions}
+These functions require the @uref{https://gitlab.com/NalaGinrut/artanis/blob/master/artanis/security/hash.scm,(artanis security hash)} module.
 
 @verbatim
+(use-modules (artanis security hash))
 ;; hash a string with MD5
 (string->md5 str)
 ;; hash a string with SHA-1
 (string->sha-1 str)
+;; hash a string with SHA-256
+(string->sha-256 str)
 @end verbatim
 
 SHA-2 hash functions are also supported from Artanis-0.2.5.
@@ -3968,6 +4626,40 @@ SHA-2 hash functions are also supported from Artanis-0.2.5.
 (string->sha-384 str)
 (string->sha-512 str)
 @end verbatim
+
+The result is a lowercase hexadecimal string.
+
+HMAC versions take the key first, e.g. @code{(string->hmac-sha-256 key data)}; see @emph{HMAC}. Base encodings are available as well:
+
+@verbatim
+(base16-encode data) (base16-decode str) ; hexadecimal
+(base32-encode data) (base32-decode str)
+(integer->base62 n) (base62->integer str)
+@end verbatim
+
+The decoders return a string by default, @code{#:bv? #t} makes them return a bytevector.
+
+@node Encryption and random bytes
+@section Encryption and random bytes
+@anchor{#encryption-and-random-bytes}
+These functions require the @uref{https://gitlab.com/NalaGinrut/artanis/blob/master/artanis/security/nss.scm,(artanis security nss)} module.
+
+@verbatim
+(use-modules (artanis security nss))
+(nss:random-bytes n)                            ; => bytevector of n random bytes
+(nss:aes-gcm-encrypt key plaintext #:aad aad)   ; => sealed bytevector
+(nss:aes-gcm-decrypt key sealed #:aad aad)      ; => plaintext bytevector
+(nss:pr-cleanup)                                ; free the NSS temporary arena
+@end verbatim
+
+@itemize
+@item
+@strong{key} must be a 16, 24 or 32 byte bytevector; @strong{plaintext} and @strong{aad} may be strings or bytevectors.
+@item
+The sealed bytevector is the 12-byte IV followed by the ciphertext and the 16-byte GCM tag, so decrypt needs only the key and the sealed bytes. @strong{aad} is optional additional authenticated data.
+@item
+Decryption throws when the data, the key or the AAD doesn't match.
+@end itemize
 
 @node Stack & Queue
 @section Stack & Queue
@@ -4040,6 +4732,44 @@ Then in your controller you can use it as:
 (let* ((body (rc-body rc))
        (kv (read-url-encoded-body body)))
   (display (format #f "parsed body alist: ~s" kv))
+@end verbatim
+
+@node Logging
+@chapter Logging
+@anchor{#logging}
+GNU Artanis logs through the customizable logger of @code{(artanis logger)}, so the output of a request, the server events and the WebSocket events can be redirected.
+
+@verbatim
+(use-modules (artanis logger))
+(artanis-log blame-who? status mime #:key port request msg meta)
+@end verbatim
+
+@itemize
+@item
+@strong{blame-who?} is one of @code{'client} (a request and its response), @code{'server} (a response which isn't tied to a request), @code{'websocket} (a handshake or a connection event), @code{'warn}, @code{'status} and @code{'error/continue}.
+@item
+@strong{status} and @strong{mime} are the HTTP status and MIME type; they're ignored when they don't apply.
+@item
+@code{#:request} is the request of @code{'client}, @code{#:msg} is a message, @code{#:meta} is an alist for a custom logger, and @code{#:port} is the output port (the current error port by default).
+@end itemize
+
+The convenience procedures take a format string:
+
+@verbatim
+(artanis-warn fmt args ...)
+(artanis-status fmt args ...)
+(artanis-error/continue fmt args ...) ; log and keep serving
+@end verbatim
+
+The default logger writes each call atomically, so lines from different tasks don't interleave.
+
+To customize the output, set the @code{current-logger} parameter, e.g. in your ENTRY:
+
+@verbatim
+(use-modules (artanis logger))
+(current-logger
+ (lambda (blame-who? status mime #:key (port (current-error-port)) request msg meta)
+   (format port "[~a] ~a ~a~%" blame-who? (or status "") (or msg ""))))
 @end verbatim
 
 @node Debug mode
