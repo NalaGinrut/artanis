@@ -30,6 +30,8 @@
   #:use-module (artanis server request)
   #:use-module ((ice-9 textual-ports) #:select (put-string))
   #:use-module ((web response) #:select (response-transfer-encoding))
+  #:use-module ((web request) #:select (request-expect request-version))
+  #:use-module ((srfi srfi-1) #:select (any))
   #:use-module ((ice-9 iconv) #:select (string->bytevector))
   #:use-module ((rnrs) #:select (put-bytevector
                                  bytevector?
@@ -108,6 +110,14 @@
   (throw 'artanis-err 500 http-open
          "This method shouldn't be called, it's very likely a bug somewhere!"))
 
+;; NOTE: An HTTP/1.0 client doesn't know it (RFC 9110 10.1.1).
+(define (expects-100-continue? req)
+  (and (equal? '(1 . 1) (request-version req))
+       (any (lambda (e)
+              (and (pair? e) (symbol? (car e))
+                   (string-ci=? "100-continue" (symbol->string (car e)))))
+            (or (request-expect req) '()))))
+
 (::define (http-read server client)
   (:anno: (ragnarok-server ragnarok-client) -> (<request> ANY))
   (define (bad-request status port)
@@ -136,8 +146,16 @@
     (DEBUG "try to read request body ~a~%" req)
     (let ((framing (request-body-framing req))
           (limit (- (get-conf '(upload size)) head-size)))
+      ;; The client waits for this before it sends the body (RFC 9110 10.1.1).
+      ;; When the body won't be read, it gets the final response instead.
+      (define (continue!)
+        (when (and (expects-100-continue? req)
+                   (not (char-ready? (request-port req))))
+          (put-string (request-port req) "HTTP/1.1 100 Continue\r\n\r\n")
+          (force-output (request-port req))))
       (cond
        ((eq? framing 'chunked)
+        (continue!)
         (read-chunked-body (request-port req) limit))
        ((> framing limit)
         (DEBUG "Entity size is ~a, size limit is ~a~%"
@@ -147,7 +165,9 @@
         (throw 'artanis-err 413 try-to-read-request-body
                "Content is too large!~%"))
        ((zero? framing) #f)
-       (else (read-request-body req)))))
+       (else
+        (continue!)
+        (read-request-body req)))))
   ;; The request must be read within server.readtimeout, see
   ;; io-deadline-set!. When the task waits for the peer, it's resumed by
   ;; the data, or by the deadline.
@@ -155,12 +175,16 @@
   (define body? #f)
   (define (arm-deadline!)
     (when (> read-timeout 0)
+      (request-read-begin! client)
       (io-deadline-set! client read-timeout)))
+  (define (disarm-deadline!)
+    (io-deadline-clear! client)
+    (request-read-end! client))
   (define (deadline-waiter port)
     (break-task)
     (cond
      ((io-deadline-passed? client)
-      (io-deadline-clear! client)
+      (disarm-deadline!)
       (throw 'artanis-err 408 http-read
              "The request isn't read in ~a seconds" read-timeout))
      ;; The body may take long, it must just not stop coming.
@@ -170,13 +194,38 @@
     (parameterize ((current-read-waiter deadline-waiter))
       (thunk)))
   (define first-request? (not (task-keepalive? (current-task))))
+  ;; Wait for the next request of a kept-alive connection, at most
+  ;; server.timeout. An idle one is closed without an answer, otherwise idle
+  ;; clients would use up server.maxconns.
+  (define idle-timeout (get-conf '(server timeout)))
+  (define (idle-waiter port)
+    (break-task)
+    (when (io-deadline-passed? client)
+      (io-deadline-clear! client)
+      ;; It may have come at the last moment.
+      (unless (char-ready? port)
+        (DEBUG "http-read: close the idle connection ~a~%" client)
+        (request-read-end! client)
+        (%%raw-close-connection server client #t)
+        (simply-quit))))
+  (define (peek-next-request port)
+    (io-deadline-set! client idle-timeout)
+    (request-read-begin! client)
+    (let ((c (parameterize ((current-read-waiter idle-waiter))
+               (peek-char port))))
+      (io-deadline-clear! client)
+      (request-read-end! client)
+      c))
   (DEBUG "Enter http-read ~a~%" (client-sockport client))
   ;; A new connection must send its request in time. A kept-alive one may
   ;; wait for its next request, until server.timeout.
   (when first-request? (arm-deadline!))
   (let ((port (client-sockport client)))
     (cond
-     ((eof-object? (read-with-deadline (lambda () (peek-char port))))
+     ((eof-object?
+       (if (or first-request? (not (positive? idle-timeout)))
+           (read-with-deadline (lambda () (peek-char port)))
+           (peek-next-request port)))
       (DEBUG "http-read: Encountered EOF, closing ~a~%"
              (client-sockport client))
       ;; Close it as peer-shutdown
@@ -187,7 +236,7 @@
       (call-with-values
           (lambda () (read-with-deadline (lambda () (try-to-read-request port))))
         (lambda (req head-size)
-          (io-deadline-clear! client)
+          (disarm-deadline!)
           (let ((ws-state (and (not (eof-object? req))
                                (detect-if-connecting-websocket req port))))
             (cond
@@ -214,7 +263,7 @@
               (let ((body (read-with-deadline
                            (lambda ()
                              (try-to-read-request-body req head-size)))))
-                (io-deadline-clear! client)
+                (disarm-deadline!)
                 (values req body)))))))))))
 
 ;; The end of a chunked body: the last chunk and no trailer (RFC 9112 7.1).

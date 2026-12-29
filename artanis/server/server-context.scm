@@ -43,6 +43,9 @@
 
             idle-watch!
             take-idle-expired!
+            request-read-begin!
+            request-read-end!
+            reading-request?
             recheck-watch!
             take-recheck-due!
             io-deadline-set!
@@ -417,6 +420,20 @@
                    'take
                    'again))))
 
+;; The clients whose request is being waited for or read. The I/O deadlines are
+;; for them, so the task timeout doesn't apply.
+;; Weak, so a closed connection doesn't leak.
+(define *reading-requests* (make-weak-key-hash-table))
+
+(define (request-read-begin! client)
+  (hashq-set! *reading-requests* client #t))
+
+(define (request-read-end! client)
+  (hashq-remove! *reading-requests* client))
+
+(define (reading-request? client)
+  (hashq-ref *reading-requests* client))
+
 (define *recheck-queues* (make-hash-table)) ; period -> queue
 
 ;; Resume the task of client every period seconds (> 0), until it's closed.
@@ -446,8 +463,8 @@
 ;; of a round is the number of due items, not the number of connections.
 ;; A deadline may be moved, e.g. for the next request of a kept-alive
 ;; connection, or while the body is coming. It isn't enqueued again each
-;; time: a new item is enqueued only if the deadline is moved by
-;; *io-deadline-step* or more from the last item of the client, so a body
+;; time: a new item is enqueued only if the deadline is earlier than the last
+;; item of the client, or later by *io-deadline-step* or more, so a body
 ;; coming in small pieces doesn't flood the queue. When an older item is due
 ;; and the deadline has moved less than that, the item is enqueued again with
 ;; the deadline. So a deadline is taken at most *io-deadline-step* late.
@@ -479,6 +496,8 @@
     (set-car! entry deadline)
     (let ((queued (cdr entry)))
       (when (or (not queued)
+                ;; It's earlier, e.g. a shorter timeout than the last one.
+                (< deadline queued)
                 (>= (- deadline queued) *io-deadline-step*))
         (enqueue-io-deadline! (io-deadline-queue seconds) client entry
                               deadline)))))

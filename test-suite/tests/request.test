@@ -245,6 +245,20 @@
       (and (= 2 (hash-count (const #t) deadline-queues))
            (equal? (list b) (take-io-deadline-due! wt)))))
 
+  (pass-if "a shorter timeout is taken in its time"
+    (reset-deadlines!)
+    (let* ((wt (new-wt)) (c (client+task wt)))
+      ;; e.g. a request that was read, then the wait for the next one
+      (io-deadline-set! c 30)
+      (io-deadline-clear! c)
+      (io-deadline-set! c 5)
+      (age! c 5)
+      (and (equal? (list c) (take-io-deadline-due! wt))
+           ;; The old item is stale.
+           (begin (io-deadline-set! c 60)
+                  (age! c 30)
+                  (null? (take-io-deadline-due! wt))))))
+
   (pass-if "a body coming in small pieces doesn't flood the queue"
     (reset-deadlines!)
     (let* ((wt (new-wt)) (c (client+task wt)))
@@ -272,6 +286,15 @@
       (and (null? (take-io-deadline-due! wt))
            (zero? (queued))
            (not (hashq-ref deadlines c))))))
+
+;; Requests that aren't complete yet
+
+(pass-if-equal "a request is being read" '(#f #t #f)
+  (let* ((c (new-client))
+         (a (reading-request? c))
+         (b (begin (request-read-begin! c) (reading-request? c))))
+    (request-read-end! c)
+    (list a b (reading-request? c))))
 
 ;; Body framing
 

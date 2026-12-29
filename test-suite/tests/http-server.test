@@ -1,0 +1,39 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Kept-alive connections and Expect ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+(define-module (test http-server)
+  #:use-module (artanis utils)
+  #:use-module (artanis config)
+  #:use-module (artanis server http)
+  #:use-module (web request)
+  #:use-module (web uri)
+  #:use-module (test-suite lib))
+
+(with-test-prefix "Expect"
+  (define expects? (@@ (artanis server http) expects-100-continue?))
+  (define* (req version #:optional value)
+    (call-with-input-string
+        (string-append "POST / HTTP/" version "\r\nHost: localhost\r\n"
+                       (if value (string-append "Expect: " value "\r\n") "")
+                       "\r\n")
+      read-request))
+  (pass-if "100-continue" (expects? (req "1.1" "100-continue")))
+  (pass-if "in another case" (expects? (req "1.1" "100-Continue")))
+  (pass-if "none" (not (expects? (req "1.1"))))
+  (pass-if "something else" (not (expects? (req "1.1" "tea"))))
+  (pass-if "HTTP/1.0" (not (expects? (req "1.0" "100-continue")))))

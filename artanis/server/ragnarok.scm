@@ -439,8 +439,11 @@
                         (current-server server)
                         (current-client client)
                         (current-task task))
+           ;; NOTE: http-read has its own deadlines for a request which
+           ;;       isn't complete yet.
            (when (and (not (task-busy? client))
-                      (is-task-timeout? task))
+                      (is-task-timeout? task)
+                      (not (reading-request? client)))
              (DEBUG "Peer ~a timeout!~%" client)
              (throw 'artanis-err 408 serve-one-request
                     "The request is timeout!"))
