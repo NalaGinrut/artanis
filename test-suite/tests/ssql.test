@@ -457,7 +457,19 @@
              (((@@ (artanis fprm) make-table-getter) #f)
               't #:dump #t #:ret 10 #:offset 20
               #:condition (delay (where (/or #:c 3 #:d 4) #:a 7)))))))
-     '(mysql sqlite3)))
+     '(mysql sqlite3))
+    (pass-if-equal "each element of an array is bound"
+        '("select * from t where a=$1 and tags=ARRAY[$2::INT,$3::INT]::INT[] and b=$4;"
+          (0 5 6 9))
+      (with-dbd 'postgresql
+        (lambda ()
+          (->sql select * from 't
+                 (where #:a 0 #:tags (sql-array '(5 6) "INT") #:b 9)))))
+    (pass-if-equal "an empty array"
+        '("select * from t where tags=ARRAY[]::INT[];" ())
+      (with-dbd 'postgresql
+        (lambda ()
+          (->sql select * from 't (where #:tags (sql-array '() "INT")))))))
 
   (with-test-prefix "Mixed scenarios"
     ;; Test that sql-type annotations are ignored when use-params? is #f

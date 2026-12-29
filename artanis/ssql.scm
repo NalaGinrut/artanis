@@ -126,27 +126,12 @@
   (cond
    ((and (eq? 'postgresql (current-dbd))
          (sql-type? value))
-    (let ((type (sql-type-type value)))
-      (if (sql-array? value)
-          ""
-          type)))
+    (sql-type-type value))
    (else "")))
 
 (define (make-placeholder index value)
   (case (current-dbd)
-    ((postgresql)
-     (cond
-      ((sql-array? value)
-       (let lp ((vals (sql-type-value value)) (ret '()))
-         (cond
-          ((null? vals)
-           (format #f "ARRAY[~{~a~^,~}]" (reverse ret)))
-          (else
-           (let* ((index (current-param-index))
-                  (elem (format #f "$~a::~a" index (sql-type-type value))))
-             (current-param-index (1+ index))
-             (lp (cdr vals) (cons elem ret)))))))
-      (else (format #f "$~a~a" index (type-detect value)))))
+    ((postgresql) (format #f "$~a~a" index (type-detect value)))
     ((mysql sqlite3)
      (when (sql-type? value)
        (artanis-warn
@@ -188,6 +173,13 @@
   (cond
    ((sql-id? value) (sql-id-name value))
    ((sql-literal? value) (sql-literal-text value))
+   ;; Each element of an array has its own placeholder.
+   ((and (sql-array? value) (eq? 'postgresql (current-dbd)))
+    (let ((type (string-append "::" (sql-type-type value))))
+      (format #f "ARRAY[~{~a~^,~}]~a[]"
+              (map-in-order (lambda (v) (add-param! (make-sql-type v type)))
+                            (sql-type-value value))
+              type)))
    (else
     (let* ((actual-value (if (sql-type? value) (sql-type-value value) value))
            (placeholder (make-placeholder (current-param-index) value))
