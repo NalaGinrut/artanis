@@ -20,7 +20,6 @@
 (define-module (artanis sql-mapping handlers)
   #:use-module (artanis utils)
   #:use-module (artanis config)
-  #:use-module (artanis irregex)
   #:export (get-sm-opt-handler))
 
 ;; NOTE: For handlers, there's convention for return value.
@@ -31,23 +30,18 @@
       #f
       name))
 
-;; NOTE: it's 10x faster after SRE was compiled.
-;; FIXME: drop escaped chars too.
 ;; TODO: add skyeye mode to conf.
 ;; TODO: maybe we should throw exception when ASIM hit?
-(define *no-dash-re*
-  (sre->irregex '(: (=> name (* (or (? (~ #\-))
-                                    (: (? (~ #\-) "-" (? (~ #\-)))))))
-                    (? (: "--" (=> drop (* print)))))
-                'fast))
+;; Drop everything from the first "--".
 (define (no-dash-handler name)
-  (let ((m (irregex-search *no-dash-re* name)))
-    (and m
-         (and (get-conf 'skyeye)
-              (format (current-error-port)
-                      "[ASIM: double-hyphen]: ~a~%"
-                      (irregex-match-substring m 'drop)))
-         (irregex-match-substring m 'name))))
+  (let ((i (string-contains name "--")))
+    (cond
+     (i
+      (and (get-conf 'skyeye)
+           (format (current-error-port)
+                   "[ASIM: double-hyphen]: ~a~%" (substring name i)))
+      (substring name 0 i))
+     (else name))))
 
 (define *html-whitespace*
   '((#\nl . "<br/>") (#\sp . "&nbsp;")
@@ -56,9 +50,9 @@
   (HTML-entities-replace *html-whitespace* content))
 
 (define *sm-opt-handler-table*
-  `(("no-null" . no-null-handler)
-    ("no-dash" . no-dash-handler)
-    ("valid-whitespace" . valid-whitespace-handler)))
+  `(("no-null" . ,no-null-handler)
+    ("no-dash" . ,no-dash-handler)
+    ("valid-whitespace" . ,valid-whitespace)))
 
 (define (get-sm-opt-handler name)
   (assoc-ref *sm-opt-handler-table* name))
