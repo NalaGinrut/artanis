@@ -118,8 +118,12 @@
         (and secure (display "; Secure" port))
         (and http-only (display "; HttpOnly" port))))))
 
+;; NOTE: A cookie object in which nothing was set isn't sent.
 (define (generate-cookies cookies)
-  (map (lambda (c) `(set-cookie . ,(cookie->header-string c))) cookies))
+  (filter-map (lambda (c)
+                (and (not (null? (cookie-nvp c)))
+                     `(set-cookie . ,(cookie->header-string c))))
+              cookies))
 
 (define *the-remove-expires* "Thu, 01 Jan 1970 00:00:00 GMT")
 

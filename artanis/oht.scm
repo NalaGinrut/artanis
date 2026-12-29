@@ -210,50 +210,45 @@
 ;; NOTE: Support cookies customization, which let users define special cookies.
 ;;       Like crypto cookies.
 (define (cookies-maker mode rule keys)
-  (define current-cset! (make-parameter cookie-set!))
-  (define current-cref (make-parameter cookie-ref))
-  (define current-setattr (make-parameter cookie-modify))
-  (define current-maker (make-parameter new-cookie))
-  (define (cget ckl ck)
-    (or (assoc-ref ckl ck)
-        (throw 'artansi-err 500 cget "Undefined cookie name" ck)))
-  (define (cset! ckl ck k v)
-    (and=> (cget ckl ck) (cut (current-cset!) <> k v)))
-  (define (cref ckl ck k)
-    (and=> (cget ckl ck) (cut (current-cref) <> k)))
-  (define (update ckl rc)
-    (rc-set-cookie! rc (append (rc-set-cookie rc) (map cdr ckl))))
-  (define (setattr ckl ck . kargs)
-    (apply (current-setattr) (cget ckl ck) kargs))
-  (define-syntax-rule (init-cookies names)
-    (fold (lambda (ck p)
-            (cons (cons ck ((current-maker))) p))
+  (define* (cookies-handler names #:optional (maker new-cookie) (cset! cookie-set!)
+                            (cref cookie-ref) (setattr cookie-modify))
+    ;; NOTE: The handler is made once for the rule, but the cookie objects
+    ;;       belong to one request: they hold what is set for its client.
+    (define cookies-of-rc (make-weak-key-hash-table))
+    (define (get-cookies rc)
+      (if (null? names)
           '()
-          names))
-  (define (cookie-handler ckl rc op)
-    (case op
-      ((set) (cut cset! ckl <> <> <>))
-      ((ref) (cut cref ckl <> <>))
-      ((setattr) (cut setattr ckl <> <...>))
-      ((check) (cut cookie-has-key? (rc-cookie rc) <>))
-      ((value) (cut get-value-from-cookie-name (rc-cookie rc) <>))
-      ((update) (cut update ckl <>))
-      (else (throw 'artanis-err 500 cookies-maker
-                   "Invalid operation!" op))))
+          (or (hashq-ref cookies-of-rc rc)
+              (let ((ckl (map (lambda (ck) (cons ck (maker))) names)))
+                (hashq-set! cookies-of-rc rc ckl)
+                ckl))))
+    (define (cget rc ck)
+      (or (assoc-ref (get-cookies rc) ck)
+          (throw 'artanis-err 500 cookies-maker "Undefined cookie name ~a" ck)))
+    ;; It's also called before the response, a cookie is sent only once.
+    (define (update rc)
+      (let ((old (rc-set-cookie rc)))
+        (rc-set-cookie!
+         rc
+         (append old (filter (lambda (c) (not (memq c old)))
+                             (map cdr (get-cookies rc)))))))
+    (lambda (rc op)
+      (case op
+        ((set) (lambda (ck k v) (cset! (cget rc ck) k v)))
+        ((ref) (lambda (ck k) (cref (cget rc ck) k)))
+        ((setattr) (lambda (ck . kargs) (apply setattr (cget rc ck) kargs)))
+        ((check) (cut cookie-has-key? (rc-cookie rc) <>))
+        ((value) (cut get-value-from-cookie-name (rc-cookie rc) <>))
+        ((update) update)
+        (else (throw 'artanis-err 500 cookies-maker
+                     "Invalid operation ~a!" op)))))
   (match mode
-    (#t (cut cookie-handler '() <> <>))
-    (((or 'new 'names) names ...)
-     (let ((ckl (init-cookies names)))
-       (cut cookie-handler ckl <> <>)))
+    (#t (cookies-handler '()))
+    (((or 'new 'names) names ...) (cookies-handler names))
     (('custom (names ...) maker setter getter modifier)
-     (parameterize ((current-maker maker)
-                    (current-cset! setter)
-                    (current-cref getter)
-                    (current-setattr modifier))
-       (let ((ckl (init-cookies names)))
-         (cut cookie-handler ckl <> <>))))
-    (else (throw 'artansi-err 500 cookies-maker
-                 "Invalid mode while init!" mode))))
+     (cookies-handler names maker setter getter modifier))
+    (else (throw 'artanis-err 500 cookies-maker
+                 "Invalid mode while init! ~a" mode))))
 
 ;; for #:mime
 (define (mime-maker type rule keys)

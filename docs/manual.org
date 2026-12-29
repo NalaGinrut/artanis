@@ -2353,7 +2353,7 @@ And the APIs:
 
 (:cookies-ref rc cookie-name key)
 
-(:cookies-setattr! rc cookie-name #:expir #f #:domain #f
+(:cookies-setattr! rc cookie-name #:expires #f #:domain #f
                    #:path #f #:secure #f #:http-only #f)
 
 (:cookies-remove! rc key) ; remove cookie from client
@@ -2371,7 +2371,7 @@ For example:
      (lambda (rc)
        ;; link the cookie object with actual cookie
        (:cookies-set! rc 'cc "sid" (:cookies-value rc "sid"))
-       (:cookies-setattr! rc 'cc #:expir (string->number (params rc "expires")))
+       (:cookies-setattr! rc 'cc #:expires (string->number (params rc "expires")))
        "ok"))
 #+end_src
 
