@@ -82,12 +82,13 @@
 ;; The file of a session, #f if sid can't be the name of one.
 ;; NOTE: sid comes from the cookie, i.e. it's whatever the client sends, #f if
 ;;       there's no such cookie. It must be the name of a file right in the
-;;       session directory: no "/", and no control character, a name with NUL
-;;       is cut there.
+;;       session directory: not empty, no "/", and no control character, a name
+;;       with NUL is cut there.
 (define (get-session-file sid)
   (let ((ct (current-toplevel)))
     (cond
      ((or (not (string? sid))
+          (string-null? sid)
           (string-index sid #\/)
           (string-any char-set:iso-control sid))
       #f)

@@ -108,7 +108,7 @@
   (for-each (lambda (d) (mkdir (string-append top d)))
             '("" "/prv" "/prv/session" "/prv/other"))
   (for-each put '("beside.session" "beside.txt" "prv/other/x.session"
-                  "prv/session/abc.session"))
+                  "prv/session/abc.session" "prv/session/.session"))
 
   (pass-if-equal "a session" session (restore "abc"))
   (pass-if-equal "no such session" #f (restore "abcd"))
@@ -130,7 +130,7 @@
   (pass-if "no other file is deleted"
     (and-map (lambda (f) (file-exists? (at f)))
              '("beside.session" "beside.txt" "prv/other/x.session"
-               "prv/session/abc.session")))
+               "prv/session/abc.session" "prv/session/.session")))
 
   ;; What a handler gets from #:session, with the cookies of the request.
   (define (ask cookies cmd)
@@ -163,6 +163,7 @@
       (not (file-exists? (at "prv/session/abc.session")))))
 
   (for-each (lambda (f) (false-if-exception (delete-file (at f))))
-            '("beside.session" "beside.txt" "prv/other/x.session"))
+            '("beside.session" "beside.txt" "prv/other/x.session"
+              "prv/session/.session"))
   (for-each (lambda (d) (rmdir (string-append top d)))
             '("/prv/session" "/prv/other" "/prv" "")))
