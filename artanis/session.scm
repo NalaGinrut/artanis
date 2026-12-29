@@ -79,12 +79,22 @@
               ip client))
     ret))
 
+;; The file of a session, #f if sid can't be the name of one.
+;; NOTE: sid comes from the cookie, i.e. it's whatever the client sends, #f if
+;;       there's no such cookie. It must be the name of a file right in the
+;;       session directory: no "/", and no control character, a name with NUL
+;;       is cut there.
 (define (get-session-file sid)
   (let ((ct (current-toplevel)))
-    (if ct
-        (format #f "~a/prv/~a/~a.session" (current-toplevel)
-                (get-conf '(session path)) sid)
-        (format #f "session/~a.session" sid))))
+    (cond
+     ((or (not (string? sid))
+          (string-index sid #\/)
+          (string-any char-set:iso-control sid))
+      #f)
+     (ct
+      (format #f "~a/prv/~a/~a.session" (current-toplevel)
+              (get-conf '(session path)) sid))
+     (else (format #f "session/~a.session" sid)))))
 
 (define (new-session rc data expires)
   (let ((expires-str (make-expires expires))
@@ -273,11 +283,14 @@
 
 (define (load-session-from-file sid)
   (let ((f (get-session-file sid)))
-    (and (file-exists? f) ; if cookie file exists
+    (and f
+         (file-exists? f) ; if cookie file exists
          (call-with-input-file f read))))
 
 (define (save-session-to-file sid session)
-  (let* ((f (get-session-file sid))
+  (let* ((f (or (get-session-file sid)
+                (throw 'artanis-err 500 save-session-to-file
+                       "Invalid session id ~s" sid)))
          (fp (open-file f "w"))); if file exists, the contents will be removed.
     (write session fp)
     (close fp)))
@@ -305,12 +318,13 @@
 
 (define (backend:session-destroy/file sb sid)
   (let ((f (get-session-file sid)))
-    (and (file-exists? f)
+    (and f
+         (file-exists? f)
          (delete-file f))))
 
 (define (backend:session-restore/file sb sid)
   (cond
-   ((string-null? sid)
+   ((or (not (string? sid)) (string-null? sid))
     (DEBUG "[Session] No sid specified!~%")
     #f) ; no sid, just do nothing.
    (else

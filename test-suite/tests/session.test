@@ -15,8 +15,9 @@
 ;;  You should have received a copy of the GNU General Public License
 ;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-(define-module (test cookie)
+(define-module (test session)
   #:use-module (artanis utils)
+  #:use-module (artanis cookie)
   #:use-module (ice-9 match)
   #:use-module (test-suite lib))
 
@@ -24,7 +25,8 @@
 (eval-when (eval load compile)
   (export-all-from-module! '(artanis session))
   (export-all-from-module! '(artanis config))
-  (export-all-from-module! '(artanis lpc)))
+  (export-all-from-module! '(artanis lpc))
+  (export-all-from-module! '(artanis route)))
 
 ;; This is a workaround for GitLab CI with Redis
 ;; https://docs.gitlab.com/ee/ci/services/redis.html
@@ -83,3 +85,84 @@
       (backend:session-store/redis sb sid ss)
       (backend:session-destroy/redis sb sid)
       (not (backend:session-restore/redis (maker) sid)))))
+
+;; The id of a session is whatever the client sends as a cookie.
+(with-test-prefix "session files"
+  (define top (string-append (tmpnam) "-session-test"))
+  (define (at file) (string-append top "/" file))
+  (define session '(("client" . "127.0.0.1")))
+  (define (put file)
+    (call-with-output-file (at file) (lambda (port) (write session port))))
+  (define-syntax-rule (in-top body ...)
+    (parameterize (((@ (artanis env) %current-toplevel) top)) body ...))
+  (define (restore sid)
+    (in-top (and=> (backend:session-restore/file #f sid) session->alist)))
+  (define (destroy! sid)
+    (in-top (backend:session-destroy/file #f sid)))
+  (define outside
+    (list "../../beside" "../other/x" "/etc/x"
+          (string-append "../../beside.txt" (string #\nul))
+          (string-append "abc.session" (string #\nul))))
+
+  (conf-set! '(session path) "session")
+  (for-each (lambda (d) (mkdir (string-append top d)))
+            '("" "/prv" "/prv/session" "/prv/other"))
+  (for-each put '("beside.session" "beside.txt" "prv/other/x.session"
+                  "prv/session/abc.session"))
+
+  (pass-if-equal "a session" session (restore "abc"))
+  (pass-if-equal "no such session" #f (restore "abcd"))
+  (for-each
+   (lambda (sid)
+     (pass-if-equal (format #f "not a session: ~s" sid) '(#f #f)
+       (list (restore sid) (destroy! sid))))
+   (cons* #f "" outside))
+  (for-each
+   (lambda (sid)
+     (pass-if-equal (format #f "not a session to change: ~s" sid) '(#f #f)
+       (in-top (list (backend:session-ref/file #f sid "a")
+                     (backend:session-set/file #f sid "a" 1)))))
+   (cons* #f "" outside))
+  (pass-if-equal "not a session to store" 500
+    (catch 'artanis-err
+      (lambda () (in-top (backend:session-store/file #f "../x" (make-session session))))
+      (lambda (k status . _) status)))
+  (pass-if "no other file is deleted"
+    (and-map (lambda (f) (file-exists? (at f)))
+             '("beside.session" "beside.txt" "prv/other/x.session"
+               "prv/session/abc.session")))
+
+  ;; What a handler gets from #:session, with the cookies of the request.
+  (define (ask cookies cmd)
+    (define rc
+      (make-route-context #f #f #f #f "/" #f 'GET #f #f #f #f
+                          (map (lambda (sid) (new-cookie #:npv `(("sid" ,sid))))
+                               cookies)
+                          '() #f #f #f))
+    (parameterize (((@ (artanis env) current-session-backend) (new-session-backend/file)))
+      (in-top
+       (let ((ret (((@@ (artanis oht) session-maker) #t #f '()) rc cmd)))
+         (if (hash-table? ret) 'session ret)))))
+  (conf-set! '(session hijackcheck) #f)
+  (for-each
+   (lambda (cookies)
+     (pass-if-equal (format #f "no session with ~s: check" cookies) #f
+       (ask cookies 'check))
+     (pass-if-equal (format #f "no session with ~s: get" cookies) 'not-found
+       (ask cookies 'get))
+     (pass-if (format #f "no session with ~s: drop" cookies)
+       (begin (ask cookies 'drop) #t)))
+   `(() ("") ("nope") ,@(map list outside)))
+  (pass-if "the session is still there"
+    (file-exists? (at "prv/session/abc.session")))
+  (pass-if-equal "check a session" 'session (ask '("abc") 'check))
+  (pass-if-equal "get a session" 'session (ask '("abc") 'get))
+  (pass-if "a session is dropped"
+    (begin
+      (ask '("abc") 'drop)
+      (not (file-exists? (at "prv/session/abc.session")))))
+
+  (for-each (lambda (f) (false-if-exception (delete-file (at f))))
+            '("beside.session" "beside.txt" "prv/other/x.session"))
+  (for-each (lambda (d) (rmdir (string-append top d)))
+            '("/prv/session" "/prv/other" "/prv" "")))
