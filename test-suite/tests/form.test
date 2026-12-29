@@ -82,3 +82,12 @@
     (form "名=猫%20%3Cé"))
   (pass-if-equal "not UTF-8" '(400 400)
     (list (form "a=%ff") (form #vu8(97 61 255)))))
+
+(with-test-prefix "qstr-safe"
+  (define (safe body) (fetch 'POST "/safe" #:body body))
+  (pass-if-equal "a tag" '(("a" "&lt;b&gt;")) (safe "a=<b>"))
+  (pass-if-equal "an encoded tag" '(("a" "&lt;b&gt;") ("c" "&lt;"))
+    (safe "a=%3Cb%3E&c=%3c"))
+  (pass-if-equal "& and quotes" '(("a" "1 &amp; &quot;2&quot;"))
+    (safe "a=1+%26+%222%22"))
+  (pass-if-equal "%" '(("a" "50%") ("b" "100%25")) (safe "a=50%&b=100%2525")))

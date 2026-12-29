@@ -108,7 +108,7 @@
             free-JS-announcement gen-cache-file current-route-cache
             gnu-locale->http-lang-tag http-lang-tag->gnu-locale
             sxml-query sxml-replace! static-path-safe? decode-static-path
-            sql-quote form-string->pairs)
+            sql-quote form-string->pairs escape-html)
   #:re-export (the-environment
                utf8->string
                bytevector?
@@ -839,6 +839,18 @@
 (define (eliminate-evil-HTML-entities content)
   (HTML-entities-replace *terrible-HTML-entities* content))
 
+;; For a text which was decoded already.
+(define (escape-html str)
+  (string-concatenate
+   (map (lambda (c)
+          (case c
+            ((#\<) "&lt;")
+            ((#\>) "&gt;")
+            ((#\&) "&amp;")
+            ((#\") "&quot;")
+            (else (string c))))
+        (string->list str))))
+
 ;; A name or a value of a query or a form -> the text it stands for: "+" is a
 ;; space, "%41" is a byte, and all bytes together are UTF-8. A "%" which begins
 ;; no byte is just a "%". str has a character for each byte (ISO-8859-1).
@@ -882,7 +894,7 @@
 
 (define* (generate-kv-from-post-qstr body #:key (no-evil? #f)
                                      (key-converter identity))
-  (define cook (if no-evil? eliminate-evil-HTML-entities identity))
+  (define cook (if no-evil? escape-html identity))
   (define (%convert lst)
     (match lst
       ((k v) (list (key-converter k) ((current-encoder) v)))
