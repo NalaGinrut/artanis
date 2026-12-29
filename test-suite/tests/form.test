@@ -1,0 +1,84 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Queries and forms ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+(define-module (test form)
+  #:use-module (artanis artanis)
+  #:use-module (artanis utils)
+  #:use-module (artanis config)
+  #:use-module (web request)
+  #:use-module (web response)
+  #:use-module (web uri)
+  #:use-module (rnrs bytevectors)
+  #:use-module (test-suite lib))
+
+(setlocale LC_ALL "C.UTF-8")
+(conf-set! '(server syspage path) "pages")
+
+(define (show x) (object->string x))
+(get "/query/:k"
+  (lambda (rc) (show (get-from-qstr rc (params rc "k")))))
+(post "/form" #:from-post 'qstr
+  (lambda (rc) (show (:from-post rc 'get))))
+(post "/safe" #:from-post 'qstr-safe
+  (lambda (rc) (show (:from-post rc 'get))))
+
+(define* (fetch method path #:key (query #f) (body #f))
+  (let ((req (build-request (build-uri 'http #:host "localhost" #:path path
+                                       #:query query)
+                            #:method method
+                            #:headers '((host . ("localhost" . #f)))
+                            #:port (open-input-string ""))))
+    (parameterize ((current-output-port (%make-void-port "w"))
+                   (current-error-port (%make-void-port "w")))
+      (call-with-values
+          (lambda ()
+            ((@@ (artanis page) work-with-request)
+             req (if (string? body) (string->utf8 body) body)))
+        (lambda (res body . _)
+          (if (= 200 (response-code res))
+              (call-with-input-string (utf8->string body) read)
+              (response-code res)))))))
+
+(define (query k q) (fetch 'GET (string-append "/query/" k) #:query q))
+(define (form body) (fetch 'POST "/form" #:body body))
+
+(with-test-prefix "a query"
+  (pass-if-equal "a pair" "1" (query "a" "a=1&b=2"))
+  (pass-if-equal "decoded" "x y+z猫" (query "a" "a=x+y%2Bz%E7%8C%AB"))
+  (pass-if-equal "a name alone" "" (query "b" "a=1&b"))
+  (pass-if-equal "an empty value" "" (query "a" "a="))
+  (pass-if-equal "= in a value" "MQ==" (query "a" "a=MQ=="))
+  (pass-if-equal "no such name" #f (query "c" "a=1&b"))
+  (pass-if-equal "empty pieces" "2" (query "b" "&a=1&&b=2&"))
+  (pass-if-equal "names alone" "" (query "b" "a&b"))
+  (pass-if-equal "not UTF-8" 400 (query "a" "a=%ff")))
+
+(with-test-prefix "a form"
+  (pass-if-equal "pairs" '(("a" "1") ("b" "x y")) (form "a=1&b=x+y"))
+  (pass-if-equal "a name alone" '(("a" "1") ("b" "")) (form "a=1&b"))
+  (pass-if-equal "= in a value" '(("a" "MQ==")) (form "a=MQ=="))
+  (pass-if-equal "empty pieces" '(("a" "1")) (form "a=1&"))
+  (pass-if-equal "nothing" '() (form ""))
+  (pass-if-equal "names alone" '(("a" "") ("b" "")) (form "a&b"))
+  (pass-if-equal "blanks and colons belong to the value"
+      '(("a" ": x: ") ("b" " y\r\n"))
+    (form "a=:+x:+&b=%20y%0D%0A"))
+  (pass-if-equal "bytes of UTF-8 as they are" '(("名" "猫 <é"))
+    (form "名=猫%20%3Cé"))
+  (pass-if-equal "not UTF-8" '(400 400)
+    (list (form "a=%ff") (form #vu8(97 61 255)))))

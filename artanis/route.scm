@@ -216,32 +216,15 @@
                  (rc-keys rc) (iota num 1)))))
 
 (define (init-query! rc)
-  ;; NOTE: All the prefix/postfix ":" in query/post keys are trimmed.
-  ;;       Because only rule keys can use such naming.
-  ;; PATCHED: previously this only trimmed whitespace and never
-  ;; percent-decoded or un-plussed the raw query string -- verified via
-  ;; (uri-query (string->uri "...?email=a%40b.com")) returning the
-  ;; literal "a%40b.com" unchanged. A standard browser GET with a form
-  ;; (or a hand-built link) percent-encodes "@"/space/etc. and encodes
-  ;; space as "+", so downstream code reading via `params' was getting
-  ;; still-encoded values. Decoding here (before (current-encoder) runs
-  ;; in `params') fixes that for every route using `params' on a GET
-  ;; query string, not just the wishlist/newsletter controllers that
-  ;; surfaced this.
-  (define (-> x)
-    (uri-decode (string-map (lambda (c) (if (char=? c #\+) #\space c))
-                            (string-trim-both x))))
   (let ((str (case (rc-method rc)
                ((GET) (uri-query (request-uri (rc-req rc))))
                ;; The accessor of GET and POST should be divided
                ((POST PUT DELETE HEAD OPTIONS PATCH) #f) ; don't handle post here
                (else (throw 'artanis-err 405 init-query!
                             "wrong method for query!" (rc-method rc))))))
-    (if (and str (string-index str #\=))
-        (rc-qt! rc (map (lambda (x)
-                          (map -> (string-split x #\=)))
-                        (string-split str #\&)))
-        '())))
+    (when str
+      ;; NOTE: The server reads the request line as ISO-8859-1.
+      (rc-qt! rc (form-string->pairs str)))))
 
 ;; ENHANCE: do we need query hashtable?
 (define (get-from-qstr rc key)

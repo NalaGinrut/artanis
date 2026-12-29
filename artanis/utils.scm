@@ -108,7 +108,7 @@
             free-JS-announcement gen-cache-file current-route-cache
             gnu-locale->http-lang-tag http-lang-tag->gnu-locale
             sxml-query sxml-replace! static-path-safe? decode-static-path
-            sql-quote)
+            sql-quote form-string->pairs)
   #:re-export (the-environment
                utf8->string
                bytevector?
@@ -839,6 +839,47 @@
 (define (eliminate-evil-HTML-entities content)
   (HTML-entities-replace *terrible-HTML-entities* content))
 
+;; A name or a value of a query or a form -> the text it stands for: "+" is a
+;; space, "%41" is a byte, and all bytes together are UTF-8. A "%" which begins
+;; no byte is just a "%". str has a character for each byte (ISO-8859-1).
+(define (form-decode str)
+  (define len (string-length str))
+  (define bv ((@ (rnrs) make-bytevector) len))
+  (define (hex i)
+    (and (< i len)
+         (char-set-contains? char-set:hex-digit (string-ref str i))
+         (string->number (string (string-ref str i)) 16)))
+  (let lp ((i 0) (n 0))
+    (define (next! byte i)
+      ((@ (rnrs) bytevector-u8-set!) bv n byte)
+      (lp i (1+ n)))
+    (if (= i len)
+        (utf8->string (if (= n len) bv (bv-slice bv 0 : (1- n))))
+        (let ((c (string-ref str i)))
+          (cond
+           ((char=? c #\+) (next! 32 (1+ i)))
+           ((and (char=? c #\%) (hex (+ i 1)) (hex (+ i 2)))
+            (next! (+ (* 16 (hex (+ i 1))) (hex (+ i 2))) (+ i 3)))
+           (else (next! (char->integer c) (1+ i))))))))
+
+;; "a=1&b=2" -> (("a" "1") ("b" "2")), for a query or a form, whose bytes are the
+;; characters of str (ISO-8859-1).
+;; A pair is split at its first "=" only, so "a=MQ==" is ("a" "MQ=="). A name
+;; alone has an empty value, and nothing between two "&" is nothing.
+(define (form-string->pairs str)
+  (define (->pair x)
+    (let ((i (string-index x #\=)))
+      (list (if i (substring x 0 i) x)
+            (if i (substring x (1+ i)) ""))))
+  (catch #t
+    (lambda ()
+      (map (lambda (x) (map form-decode (->pair x)))
+           (filter (lambda (x) (not (string-null? x)))
+                   (string-split str #\&))))
+    (lambda e
+      (throw 'artanis-err 400 form-string->pairs
+             "The query or the form can't be decoded: ~a" (object->string e)))))
+
 (define* (generate-kv-from-post-qstr body #:key (no-evil? #f)
                                      (key-converter identity))
   (define cook (if no-evil? eliminate-evil-HTML-entities identity))
@@ -847,28 +888,14 @@
       ((k v) (list (key-converter k) ((current-encoder) v)))
       (else (throw 'artanis-err 500 generate-kv-from-post-qstr
                    "Fatal! Can't be here `~a'!" lst))))
-  ;; PATCHED: previously this only trimmed whitespace/":"/CR and never
-  ;; percent-decoded or un-plussed the raw body -- verified by reading
-  ;; this function directly, no uri-decode call existed here. A
-  ;; standard application/x-www-form-urlencoded POST percent-encodes
-  ;; "@"/space/etc. and encodes space as "+", so every #:from-post
-  ;; consumer was getting still-encoded key/value strings. Decoding
-  ;; here (both k and v, before key-converter/(current-encoder) run)
-  ;; fixes that for every controller using #:from-post, not just
-  ;; wishlist/newsletter. Mirrors the same fix applied to
-  ;; (artanis route)'s init-query! for the GET query-string path.
-  (define (-> x)
-    (uri-decode (string-map (lambda (c) (if (char=? c #\+) #\space c))
-                            (string-trim-both x (lambda (c) (member c '(#\sp #\: #\return)))))))
-  (define (fix x)
+  (define (->bytes x)
     (cond
-     ((string? x) x)
-     ((bytevector? x) (utf8->string x))
+     ((string? x) (string->utf8 x))
+     ((bytevector? x) x)
      (else (throw 'artanis-err 500 generate-kv-from-post-qstr
                   "Fatal! Can't be here `~a'!" x))))
-  (map (lambda (x)
-         (%convert (map -> (string-split (cook x) #\=))))
-       (string-split (fix body) #\&)))
+  (map (lambda (pair) (%convert (map cook pair)))
+       (form-string->pairs (bytevector->string (->bytes body) "ISO-8859-1"))))
 
 ;; NOTE: We accept warnings, which means if warnings occurred, it'll be 200(OK) anyway, but
 ;;       Artanis will throw warnings in the server-side log.
