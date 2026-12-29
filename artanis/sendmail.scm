@@ -68,25 +68,35 @@
              (al (sendmail-attachements sm)))
         (sendmail-attachements-set! sm (cons (cons file bv) al)))))
 
+;; ->  ; filename="a.png"
+;; RFC 2231 for a name which isn't in ASCII.
+(define (name-parameter key name)
+  (let ((name (header-text "the name of an attachment" name)))
+    (if (string-every (lambda (c) (< (char->integer c) 128)) name)
+        (format #f "; ~a=\"~a\"" key
+                (string-concatenate
+                 (map (lambda (c)
+                        (if (memv c '(#\" #\\)) (string #\\ c) (string c)))
+                      (string->list name))))
+        (format #f "; ~a*=UTF-8''~a" key (uri-encode name)))))
+
 ;; ENHANCE: do we need a customizable transfer encoding?
-(define (dump-all-attachments port boundry sm)
-  (define bdr (string-append "--" boundry "\n"))
-  (define bdr-end (string-append "--" boundry "--\n"))
+(define (dump-all-attachments port boundary sm)
   (for-each
    (lambda (att)
-     (let* ((filename (car att))
-            (mime (guess-mime filename))
-            (content (cdr att)))
-       (display bdr port)
-       (display (string-append "Content-Type: application; name=\""
-                               filename "\"\n") port)
+     (let ((filename (car att))
+           (content (cdr att)))
+       (format port "--~a~%" boundary)
+       (format port "Content-Type: ~a~a~%" (guess-mime filename)
+               (name-parameter "name" filename))
        (display "Content-Transfer-Encoding: base64\n" port)
-       (display (string-append "Content-Disposition: attachmet; filename=\""
-                               filename "\"\n") port)
+       (format port "Content-Disposition: attachment~a~%"
+               (name-parameter "filename" filename))
+       (newline port)
        (display (nss:base64-encode content) port)
        (newline port)))
    (sendmail-attachements sm))
-  (display bdr-end port))
+  (format port "--~a--~%" boundary))
 
 ;; A line break in a header would begin another header, or the message. And no
 ;; other control character is allowed there but the tab, see RFC 5322 2.2.
@@ -109,12 +119,12 @@
         (throw 'artanis-err 500 send-the-mail "A mail has no receiver"))))
 
 ;; TODO: don't dump the header which exists in customed headers list
-(define (dump-headers port sm)
+(define* (dump-headers port sm #:optional (which (const #t)))
   (for-each (lambda (p)
               (format port "~a: ~a~%"
                       (header-text "the name of a header" (car p))
                       (header-text (car p) (cdr p))))
-            (sendmail-headers sm)))
+            (filter which (sendmail-headers sm))))
 
 (define (dump-address-and-subject port sm)
   (format port "From: ~a~%To: ~a~%Subject: ~a~%"
@@ -124,24 +134,33 @@
            (header-text "Subject" (sendmail-subject sm)))))
 
 (define (generate-boundary)
-  (string-append "boundry-"(get-random-from-dev)))
+  (string-append "boundary-" (get-random-from-dev)))
+
+;; These describe the message, not the whole mail.
+(define (header-of-message? p)
+  (member (string-downcase (object->string (car p) display))
+          '("content-type" "content-transfer-encoding")))
 
 (define (dump-as-attachments-mail sm)
-  (define boundry (generate-boundary))
-  (define bdr (string-append "--" boundry "\n"))
+  (define boundary (generate-boundary))
   (call-with-output-string
     (lambda (port)
       (dump-address-and-subject port sm)
       (display "MIME-Version: 1.0\n" port)
-      (dump-headers port sm)
-      (display (string-append "Content-Type: multipart/mixed; boundary=\""
-                              boundry "\"\n\n") port)
-      (display bdr port)
-      (display "Content-Type: text/html\n" port)
+      (dump-headers port sm (negate header-of-message?))
+      (format port "Content-Type: multipart/mixed; boundary=\"~a\"~%~%"
+              boundary)
+      (format port "--~a~%" boundary)
+      (unless (has-header? sm "Content-Type")
+        (display "Content-Type: text/html; charset=UTF-8\n" port))
+      (unless (has-header? sm "Content-Transfer-Encoding")
+        (display "Content-Transfer-Encoding: 8bit\n" port))
+      (dump-headers port sm header-of-message?)
       (display "Content-Disposition: inline\n" port)
+      (newline port)
       (display (sendmail-message sm) port)
       (newline port)
-      (dump-all-attachments port boundry sm))))
+      (dump-all-attachments port boundary sm))))
 
 ;; Non-ASCII header values (e.g. a Chinese subject) must be sent as RFC
 ;; 2047 encoded-words, each at most 75 chars. Chunks of 10 characters are
@@ -166,7 +185,8 @@
                      "\n "))))
 
 (define (has-header? sm name)
-  (any (lambda (p) (string-ci=? (car p) name)) (sendmail-headers sm)))
+  (any (lambda (p) (string-ci=? (object->string (car p) display) name))
+       (sendmail-headers sm)))
 
 ;; NOTE: this used to write only From/To/Subject, silently dropping the
 ;;       headers passed with #:header (so a Content-Type: text/html never

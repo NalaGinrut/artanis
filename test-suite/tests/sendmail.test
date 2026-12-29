@@ -16,6 +16,7 @@
 ;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 (define-module (test sendmail)
+  #:use-module (artanis irregex)
   #:use-module (artanis artanis)
   #:use-module (artanis sendmail)
   #:use-module (artanis utils)
@@ -98,4 +99,41 @@ hello world
     (string-suffix? "\n\na\n\nb\n"
                     (dump-as-normal-mail
                      ((make-simple-mail-sender "f" "t") "a\n\nb"))))
+  (pass-if-equal "Attachments"
+      "From: f
+To: t
+Subject: s
+MIME-Version: 1.0
+X-A: 1
+Content-Type: multipart/mixed; boundary=\"B\"
+
+--B
+Content-Transfer-Encoding: 8bit
+Content-Type: text/plain; charset=UTF-8
+Content-Disposition: inline
+
+hello
+--B
+Content-Type: image/png; name=\"a \\\"b\\\".png\"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=\"a \\\"b\\\".png\"
+
+AQID
+--B
+Content-Type: application/pdf; name*=UTF-8''%E7%8C%AB.pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=UTF-8''%E7%8C%AB.pdf
+
+BA==
+--B--
+"
+    (let* ((sm ((make-simple-mail-sender "f" "t") "hello" #:subject "s"
+                #:header '(("X-A" . "1")
+                           ("Content-Type" . "text/plain; charset=UTF-8"))
+                #:attachements '(("a \"b\".png" . #vu8(1 2 3))
+                                 ("猫.pdf" . #vu8(4)))))
+           (mail (dump-as-attachments-mail sm))
+           (start (+ (string-contains mail "boundary=\"") 10))
+           (boundary (substring mail start (string-index mail #\" start))))
+      (irregex-replace/all boundary mail "B")))
   )
