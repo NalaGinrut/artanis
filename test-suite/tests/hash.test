@@ -18,6 +18,7 @@
 (define-module (test hash)
   #:use-module (artanis utils)
   #:use-module ((rnrs) #:select (string->utf8 bytevector-length
+                                make-bytevector
                                 bytevector-u8-ref bytevector-u8-set!
                                 u8-list->bytevector))
   #:use-module (ice-9 iconv)
@@ -143,3 +144,20 @@
                (base16->bytevector "9ce44ecf473471181ef8499068859bdc7b91607763b097dfb695961b43a94959")
                (base16->bytevector "000000000000000000000000698d8f045277144040d392f8db587c167caece")))))
   )
+
+(with-test-prefix "generate-data-url"
+  (pass-if-equal "a string"
+      '("data:application/octet-stream;charset=utf-8;base64,w6k="
+        "data:text/plain;charset=utf-8;base64,w6k=")
+    (list (generate-data-url "\u00e9")
+          (generate-data-url "\u00e9" #:mime '(guess "txt"))))
+  (pass-if-equal "binary data"
+      "data:image/png;base64,AP8B"
+    (generate-data-url (u8-list->bytevector '(0 255 1))
+                       #:mime 'image/png #:charset #f))
+  (pass-if-equal "without base64"
+      "data:text/plain,a%20b"
+    (generate-data-url "a b" #:mime 'text/plain #:charset #f #:crypto #f))
+  (pass-if "it's one line"
+    (not (string-any char-whitespace?
+                     (generate-data-url (make-bytevector 100 7))))))

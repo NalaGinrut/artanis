@@ -943,19 +943,26 @@
       (else "")))
   (define-syntax-rule (->charset)
     (if (or (string? charset) (symbol? charset))
-        (format #f ",charset=~a" charset)
+        (format #f ";charset=~a" charset)
         ""))
   (define-syntax-rule (->mime)
     (match mime
-      (`(guess ,ext) (or (mime-guess ext) 'application/octet-stream))
+      (`(guess ,ext)
+       (format #f "~a" (or (mime-guess ext) 'application/octet-stream)))
       ((or (? symbol?) (? string?))
        (or (and (get-conf 'debug-mode) (mime-check mime) (format #f "~a" mime))
            (format #f "~a" mime)))
       (else (throw 'artanis-err 500 generate-data-url
                    "Invalid MIME! Should be symbol or string"
                    mime))))
-  (let ((b64 (nss:base64-encode bv/str)))
-    (string-concatenate (list "data:" (->mime) (->crypto) (->charset) "," b64))))
+  ;; NOTE: Import it here since (artanis security nss) imports this module.
+  (let ((data (if (string-null? (->crypto))
+                  (uri-encode bv/str)
+                  ;; NSS breaks the lines.
+                  (string-delete
+                   char-set:whitespace
+                   ((@ (artanis security nss) nss:base64-encode) bv/str)))))
+    (string-concatenate (list "data:" (->mime) (->charset) (->crypto) "," data))))
 
 (define (verify-ENTRY entry)
   (cond
