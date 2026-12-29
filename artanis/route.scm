@@ -105,9 +105,11 @@
   (oht rc-oht rc-oht!) ; Option Handlers Table
   (conn rc-conn rc-conn!)) ; auto DB connection from pool
 
+;; The name of a header is a symbol or a string, in any case.
 (define (get-header rc k)
-  ;; (display (request-headers (rc-req rc)))(newline)
-  (assq-ref (request-headers (rc-req rc)) k))
+  (assq-ref (request-headers (rc-req rc))
+            (string->symbol
+             (string-downcase (if (symbol? k) (symbol->string k) k)))))
 
 (define (new-route-context request body)
   (let* ((uri (request-uri request))

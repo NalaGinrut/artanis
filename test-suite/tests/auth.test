@@ -69,11 +69,26 @@
   (lambda (rc) (if (:auth rc) "in" "out")))
 (post "/table" #:auth '(table user "user" "passwd") #:session #t
   (lambda (rc) (if (:auth rc) "in" "out")))
+(get "/token"
+  #:with-auth `(token "X-API-Token" ,(lambda (token) (equal? token "t1")))
+  (lambda (rc) "in"))
+(get "/headers"
+  (lambda (rc)
+    (format #f "~s" (map (lambda (k) (get-header rc k))
+                         '(X-My-Header x-my-header "X-My-Header" x-other)))))
+(get "/custom"
+  #:with-auth (list 'custom
+                    (lambda (rc) (equal? "1" (params rc "k")))
+                    (lambda (method) (format #f "no: ~a" method))
+                    "ask")
+  (lambda (rc) "in"))
 
-(define* (fetch method path #:key (headers '()) (body #f))
+(define* (fetch method path
+                #:key (headers '()) (body #f) (query #f))
   (set! seen #f)
   (quiet
-   (let ((req (build-request (build-uri 'http #:host "localhost" #:path path)
+   (let ((req (build-request (build-uri 'http #:host "localhost" #:path path
+                                        #:query query)
                              #:method method
                              #:headers `((host . ("localhost" . #f)) ,@headers)
                              #:port (car (let ((s (socketpair PF_UNIX SOCK_STREAM 0)))
@@ -105,3 +120,13 @@
   (pass-if-equal "right" "in" (login "user=nala&passwd=a:b"))
   (pass-if-equal "it takes no connection for good" 2
     (length (queue-slots (*conn-pool*)))))
+
+(with-test-prefix "with-auth"
+  (pass-if-equal "a token in a header" '("in" 401 401)
+    (list (fetch 'GET "/token" #:headers '((x-api-token . "t1")))
+          (fetch 'GET "/token" #:headers '((x-api-token . "t2")))
+          (fetch 'GET "/token")))
+  (pass-if-equal "the name of a header" "(\"1\" \"1\" \"1\" #f)"
+    (fetch 'GET "/headers" #:headers '((x-my-header . "1"))))
+  (pass-if-equal "custom" '("in" "no: ask")
+    (list (fetch 'GET "/custom" #:query "k=1") (fetch 'GET "/custom"))))

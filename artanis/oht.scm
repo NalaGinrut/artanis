@@ -563,12 +563,13 @@
                (thunk)
                (failed-handler 'status))))
         (('custom checker custom-failed-handler custom-failed-method)
-         (let ((token (get-header rc name)))
-           (if (checker token)
-               (thunk)
-               (custom-failed-handler custom-failed-method))))
+         (if (checker rc)
+             (thunk)
+             (failed-handler
+              (lambda ()
+                (custom-failed-handler custom-failed-method)))))
         (else (throw 'artanis-err 500 with-auth-maker
-                     "Invalid mode `~a'~" mode))))))
+                     "Invalid mode `~a'" mode))))))
 
 (define (auth-maker val rule keys)
   ;; NOTE: DB-open keeps the connection in rc, it goes back into the pool when
