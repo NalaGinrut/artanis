@@ -110,6 +110,14 @@
                (string->bytevector test-key "iso-8859-1")
                (string->bytevector test-data "iso-8859-1"))))
 
+  (pass-if-equal "hmac of a text which isn't in ASCII"
+      (string->hmac-sha-256 (string->utf8 "k\u00e9") (string->utf8 "caf\u00e9 \u732b"))
+    (string->hmac-sha-256 "k\u00e9" "caf\u00e9 \u732b"))
+  ;; From Python's hmac.new("k\u00e9".encode(), "caf\u00e9 \u732b".encode(), "sha256")
+  (pass-if-equal "hmac as others compute it"
+      "8b247cde68e2776d2eb7876f437a41687a2d12cb63e90e553e28caa72856350a"
+    (string->hmac-sha-256 "k\u00e9" "caf\u00e9 \u732b"))
+
   ;; Verify different keys produce different output (sanity check)
   (pass-if "hmac-sha-256 key sensitivity"
     (not (string=? (string->hmac-sha-256 "key1" "hello")

@@ -22,7 +22,7 @@
   #:use-module (artanis third-party base32)
   #:use-module (artanis third-party base16)
   #:use-module (ice-9 iconv)
-  #:use-module ((rnrs) #:select (bytevector?
+  #:use-module ((rnrs) #:select (string->utf8 bytevector?
                                  bytevector-length
                                  bytevector-u8-ref))
   #:re-export (nss:base64-decode
@@ -101,30 +101,36 @@
 ;; Public HMAC API — same calling convention as string->sha-256 etc.
 ;; Each takes a key and data (string or bytevector), returns a hex string.
 
+;; NOTE: A string is in UTF-8, as everywhere else.
+(define (->utf8 str/bv proc)
+  (if (string? str/bv)
+      (string->utf8 str/bv)
+      (->bv str/bv proc)))
+
 (define (string->hmac-sha-1 key str/bv)
   (bv->hex (nss:hmac-raw CKM_SHA1_HMAC SHA1_DIGEST_LENGTH
-                         (->bv key string->hmac-sha-1)
-                         (->bv str/bv string->hmac-sha-1))))
+                         (->utf8 key string->hmac-sha-1)
+                         (->utf8 str/bv string->hmac-sha-1))))
 
 (define (string->hmac-md5 key str/bv)
   (bv->hex (nss:hmac-raw CKM_MD5_HMAC MD5_DIGEST_LENGTH
-                         (->bv key string->hmac-md5)
-                         (->bv str/bv string->hmac-md5))))
+                         (->utf8 key string->hmac-md5)
+                         (->utf8 str/bv string->hmac-md5))))
 
 (define (string->hmac-sha-256 key str/bv)
   (bv->hex (nss:hmac-raw CKM_SHA256_HMAC SHA256_DIGEST_LENGTH
-                         (->bv key string->hmac-sha-256)
-                         (->bv str/bv string->hmac-sha-256))))
+                         (->utf8 key string->hmac-sha-256)
+                         (->utf8 str/bv string->hmac-sha-256))))
 
 (define (string->hmac-sha-384 key str/bv)
   (bv->hex (nss:hmac-raw CKM_SHA384_HMAC SHA384_DIGEST_LENGTH
-                         (->bv key string->hmac-sha-384)
-                         (->bv str/bv string->hmac-sha-384))))
+                         (->utf8 key string->hmac-sha-384)
+                         (->utf8 str/bv string->hmac-sha-384))))
 
 (define (string->hmac-sha-512 key str/bv)
   (bv->hex (nss:hmac-raw CKM_SHA512_HMAC SHA512_DIGEST_LENGTH
-                         (->bv key string->hmac-sha-512)
-                         (->bv str/bv string->hmac-sha-512))))
+                         (->utf8 key string->hmac-sha-512)
+                         (->utf8 str/bv string->hmac-sha-512))))
 
 ;; NOTE: NSS is not guaranteed to implement SHA-224
 (define (string->hmac-sha-224 key str/bv)
