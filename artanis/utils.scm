@@ -293,11 +293,13 @@
 (define (string-substitute str re what)
   (regexp-substitute/global #f re str 'pre what 'post))
 
-(define-syntax get-file-ext
-  (syntax-rules ()
-    ((_ filename)
-     (substring/shared filename
-                       (1+ (string-index-right filename #\.))))))
+;; The extension of the last part of filename, "" if it has none.
+(define (get-file-ext filename)
+  (let ((dot (string-index-right filename #\.))
+        (slash (string-index-right filename #\/)))
+    (if (and dot (or (not slash) (< slash dot)))
+        (substring/shared filename (1+ dot))
+        "")))
 
 (define* (get-global-date #:optional (time #f))
   (parse-header 'date

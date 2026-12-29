@@ -42,6 +42,18 @@
    (list "/../a.js" "/css/../a.js" "/.." "../a.js" "/./a.js" "a/../../b.js"
          (string #\/ #\a #\nul #\. #\j #\s) "/a\r\nb.js")))
 
+(with-test-prefix "extension and type"
+  (for-each
+   (lambda (c)
+     (pass-if-equal (format #f "~s" (car c)) (cdr c)
+       (list (get-file-ext (car c)) (guess-mime (car c)))))
+   '(("/pub/a.json" "json" application/json)
+     ("/pub/a.b.json" "json" application/json)
+     ("a.json" "json" application/json)
+     ("/pub/README" "" application/octet-stream)
+     ("README" "" application/octet-stream)
+     ("/app.d/README" "" application/octet-stream))))
+
 ;; An application directory with a file in pub, and one beside pub.
 (define top (string-append (tmpnam) "-static-test"))
 (define (put file str)
@@ -56,9 +68,13 @@
 
 (conf-set! '(server syspage path) "pages")
 (get "^/.+\\.json$" static-page-emitter)
+(get "/readme" (lambda (rc)
+                 (emit-response-with-file (string-append top "/pub/README")
+                                          (request-port (rc-req rc)))))
 (get "^/.+\\.txt$" #:cache '(static) (lambda (rc) (:cache rc)))
 (put "beside.txt" "beside")
 (put "pub/a.txt" "root")
+(put "pub/README" "readme")
 (put "pub/a b.json" "space")
 (put "pub/a+b.json" "plus")
 (put "pub/a%41.json" "percent")
@@ -87,6 +103,7 @@
      ("/css/b.json" . "below")
      ("/a..c.json" . "dots")
      ("/%E7%8C%AB%201.json" . "cat")
+     ("/readme" . "readme")
      ("/none.json" . 404)
      ("/../beside.json" . 404)
      ("/%2e%2e/beside.json" . 404)
@@ -107,5 +124,5 @@
 (for-each (lambda (f) (delete-file (string-append top "/" f)))
           '("beside.json" "beside.txt" "pub/a.json" "pub/css/b.json"
             "pub/a..c.json" "pub/猫 1.json" "pub/a.txt" "pub/a b.json"
-            "pub/a+b.json" "pub/a%41.json" "pub/猫 1+.txt"))
+            "pub/a+b.json" "pub/a%41.json" "pub/猫 1+.txt" "pub/README"))
 (for-each (lambda (d) (rmdir (string-append top d))) '("/pub/css" "/pub" ""))
