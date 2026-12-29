@@ -27,7 +27,8 @@
   #:use-module (test-suite lib))
 
 (eval-when (eval load compile)
-  (export-all-from-module! '(artanis route)))
+  (export-all-from-module! '(artanis route))
+  (export-all-from-module! '(artanis upload)))
 
 (setlocale LC_ALL "C.UTF-8")
 
@@ -114,6 +115,26 @@
   (pass-if-equal "sizes and names" '(success (4 4) ("b.txt" "猫.txt"))
     (store-uploaded-files rc #:path dir #:simple-ret? #f))
   (pass-if-equal "files" '("upload/b.txt" "upload/猫.txt") (files))
+  ;; What is between the quotes belongs to the name, also ";", "=" and ":".
+  (for-each
+   (lambda (c)
+     (pass-if-equal (format #f "a file named ~s" (car c)) (list "f" (cdr c))
+       (let ((mfd (car (parse-mfds (string->utf8 "--B")
+                                   (string->utf8
+                                    (string-append (file (car c) "DATA")
+                                                   "--B--" crlf))))))
+         (list (mfd-name mfd) (mfd-filename mfd)))))
+   '(("a;b.txt" . "a;b.txt") ("a=b.txt" . "a=b.txt") ("a:b.txt" . "a:b.txt")
+     ("a, b.txt" . "a, b.txt") ("a\\\"b.txt" . "a\"b.txt")
+     ("a; name=x" . "a; name=x") ("C:\\a.txt" . "C:\\a.txt") ("" . "")))
+  (for-each
+   (lambda (c)
+     (pass-if-equal (format #f "header ~s" (car c)) (cdr c)
+       (->mfd-header (car c))))
+   '(("Content-Type: text/plain; charset=utf-8\r"
+      "Content-Type" "text/plain" ("charset" "utf-8"))
+     ("A:b;name=f ; c = \"d\""
+      "A" "b" ("name" "f") ("c" "d"))))
   (system* "rm" "-rf" dir))
 
 (rmdir top)

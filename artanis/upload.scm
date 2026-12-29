@@ -116,26 +116,49 @@
 (define (header-trim s)
   ;; NOTE: We need to trim #\return.
   ;;       Since sometimes we encounter "\n\r" rather than "\n" as newline.
-  (string-trim-both s (lambda (c) (member c '(#\sp #\" #\return)))))
+  (string-trim-both s (lambda (c) (member c '(#\sp #\tab #\return)))))
 
+;; Split s at each ch that isn't between quotes.
+(define (split-unquoted s ch)
+  (let lp ((i 0) (from 0) (quoted? #f) (ret '()))
+    (cond
+     ((= i (string-length s)) (reverse! (cons (substring s from i) ret)))
+     ((and quoted? (char=? (string-ref s i) #\\) (< (1+ i) (string-length s)))
+      (lp (+ i 2) from quoted? ret)) ; \" isn't the end of the quotes
+     ((char=? (string-ref s i) #\") (lp (1+ i) from (not quoted?) ret))
+     ((and (not quoted?) (char=? (string-ref s i) ch))
+      (lp (1+ i) (1+ i) #f (cons (substring s from i) ret)))
+     (else (lp (1+ i) from quoted? ret)))))
+
+;; The value of a parameter, without the quotes around it (RFC 9110 5.6.4).
+;; NOTE: Browsers don't escape a "\" in a name, so only \" and \\ are escapes.
+(define (unquote-value v)
+  (define len (string-length v))
+  (define end (1- len))
+  (if (and (>= len 2) (char=? (string-ref v 0) #\")
+           (char=? (string-ref v end) #\"))
+      (let lp ((i 1) (ret '()))
+        (cond
+         ((>= i end) (list->string (reverse! ret)))
+         ((and (char=? (string-ref v i) #\\) (< (1+ i) end)
+               (memv (string-ref v (1+ i)) '(#\" #\\)))
+          (lp (+ i 2) (cons (string-ref v (1+ i)) ret)))
+         (else (lp (1+ i) (cons (string-ref v i) ret)))))
+      v))
+
+;; "Name: value; param=value ..." -> ("Name" "value" ("param" "value") ...)
 (define (->mfd-header line)
-  (define (-> l)
-    (define (-? x) (= 1 (length x)))
-    (let lp((n l) (ret '()))
-      (cond
-       ((null? n) (reverse! ret))
-       (else
-        (let* ((p (car n))
-               (z (string-split p #\=))
-               (y (if (-? z)
-                      (string-trim-both p)
-                      (map header-trim z))))
-          (lp (cdr n) (cons y ret)))))))
-  (match (string-split line #\:)
-    ((k v)
-     (-> `(,k ,@(string-split v #\;))))
-    (else (throw 'artanis-err 400 ->mfd-header
-                 "->mfd-headers: Invalid MFD header ~a!" line))))
+  (define (->param p)
+    (let ((i (string-index p #\=)))
+      (if i
+          (list (header-trim (substring p 0 i))
+                (unquote-value (header-trim (substring p (1+ i)))))
+          (header-trim p))))
+  (match (string-index line #\:)
+    (#f (throw 'artanis-err 400 ->mfd-header
+               "->mfd-headers: Invalid MFD header ~a!" line))
+    (i (cons (substring line 0 i)
+             (map ->param (split-unquoted (substring line (1+ i)) #\;))))))
 
 ;; NOTE: convert boundary to bytevector before pass in.
 (define (parse-mfds boundary body)
@@ -192,10 +215,11 @@
                   "Wrong multipart form body ~a!" body)))))
 
 ;; The name of the file that the client gives, without any directory. Some
-;; clients send the whole path, with "/" or "\".
+;; clients send the whole path, with "/" or "\". Blanks around it are dropped,
+;; as RFC 6266 4.3 says.
 (define (client-filename name)
   (let ((i (string-rindex name (lambda (c) (memv c '(#\/ #\\))))))
-    (if i (substring name (1+ i)) name)))
+    (string-trim-both (if i (substring name (1+ i)) name) #\sp)))
 
 (define* (make-mfd-dumper body #:key (path (current-upload-path))
                           (uid #f) (gid #f) (path-mode #o775)
