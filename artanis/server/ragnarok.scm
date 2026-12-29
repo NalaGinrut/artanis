@@ -669,26 +669,14 @@
                (lambda (k . e)
                  (call-with-values
                      (lambda ()
-                       (let* ((reason (apply format #f e))
-                              (warn-page (get-syspage "warn-the-client.tpl"))
-                              (reason-page (string->bytevector
-                                            (tpl->html warn-page (the-environment))
-                                            (get-conf '(server charset))))
-                              (response (artanis-sys-response
-                                         400 (client-sockport client) reason-page)))
-                         (values response reason-page #f)))
+                       ((make-unstop-exception-handler exception-from-server)
+                        'artanis-err 400 'serve-one-request
+                        "The URL isn't valid: ~s" e))
                    (lambda (r b s)
-                     (cond
-                      ((eqv? (cadr e) 408)
-                       (format (artanis-current-output)
-                               "Client `~a(~a)` was timeout, closed by server!"
-                               (client-sockport client) (client-ip client))
-                       (ragnarok-close (client-proto client http) server client #f))
-                      (else
-                       (let ((proto (client-proto client http)))
-                         (ragnarok-write proto server client
-                                         (response-with-close r) b #f)
-                         (ragnarok-close proto server client #f))))))))
+                     (let ((proto (client-proto client http)))
+                       (ragnarok-write proto server client
+                                       (response-with-close r) b #f)
+                       (ragnarok-close proto server client #f))))))
              (DEBUG "Serve one done~%"))
            (lambda e
              (format (artanis-current-output)
