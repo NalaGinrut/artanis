@@ -107,7 +107,8 @@
             out-of-system-resources? allow-long-live-connection?
             free-JS-announcement gen-cache-file current-route-cache
             gnu-locale->http-lang-tag http-lang-tag->gnu-locale
-            sxml-query sxml-replace! static-path-safe? decode-static-path)
+            sxml-query sxml-replace! static-path-safe? decode-static-path
+            sql-quote)
   #:re-export (the-environment
                utf8->string
                bytevector?
@@ -566,19 +567,34 @@
 ;;                            (if mode (assoc-ref lk x) "NONE"))) ll)))
 ;;     (format #f "~?" template (reverse vals)))))
 
+;; A string as a literal of SQL. The value can't end the literal it stands in.
+;; NOTE: Prefer binding the value as a parameter, see ->sql and #:params of
+;;       DB-query.
+(define (sql-quote str)
+  (string-append
+   "'"
+   (string-concatenate
+    (map (lambda (c)
+           (case c
+             ((#\') "''")
+             ;; MySQL takes "\" in a literal for an escape.
+             ((#\\) (if (eq? 'mysql (get-conf '(db dbd))) "\\\\" "\\"))
+             (else (string c))))
+         (string->list str)))
+   "'"))
+
 ;; NOTE: This is mark_weaver version for efficiency, Thanks mark!
 (define (%make-string-template mode template . defaults)
   (define irx (sre->irregex '(or (=> dollar "$$")
                                  (: "${" (=> var (+ (~ #\}))) "}"))))
   (define (->string obj)
     (if (string? obj) obj (object->string obj)))
-  (define (get-the-val lst key)
-    (let ((str (kw-arg-ref lst key)))
-      (case mode
-        ((normal) str)
-        ((db) (string-concatenate (list "\"" (->string str) "\"")))
-        (else (throw 'artanis-err 500 %make-string-template
-                     "invalid mode `~a'" mode)))))
+  (define (->text val)
+    (case mode
+      ((normal) (if val (->string val) ""))
+      ((db) (sql-quote (->string val)))
+      (else (throw 'artanis-err 500 %make-string-template
+                   "invalid mode `~a'" mode))))
   (define (optimize rev-items tail)
     (cond ((null? rev-items) tail)
           ((not (string? (car rev-items)))
@@ -611,16 +627,15 @@
       (define (item->string item)
         (if (string? item)
             item
-            (or (and=> (get-the-val keyword-args (car item)) ->string)
-                (cdr item) ; default value
-                "")))
+            (->text (or (kw-arg-ref keyword-args (car item))
+                        (cdr item))))) ; default value
       (string-concatenate (map item->string items)))))
 
 ;; the normal mode, no double quotes for vals
 (define (make-string-template tpl . vals)
   (apply %make-string-template 'normal tpl vals))
 
-;; DB str tpl will treat all values with double quotes, for SQL
+;; DB str tpl will treat all values as literals of SQL, see sql-quote
 (define (make-db-string-template tpl . vals)
   (apply %make-string-template 'db tpl vals))
 

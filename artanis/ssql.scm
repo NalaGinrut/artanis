@@ -64,7 +64,7 @@
     ((? sql-literal? lit) (sql-literal-text lit))
     ((? number? num) num)
     ((? sql-type? t) (sql-type-value t))
-    (else (format #f "'~a'" v))))
+    (else (sql-quote (format #f "~a" v)))))
 
 (define-syntax-rule (fix-values lst)
   (map fix-value lst))
@@ -205,9 +205,35 @@
      (string-trim-both (format #f fmt args ...)))))
 
 ;; NOTE: According to SQL standard, we should always use single-quote.
-(define *double-quote-re* (string->irregex "\""))
+;; So "..." becomes '...', but what stands in '...' is left as it is: a
+;; double-quote there belongs to the value.
+(define (single-quoted sql)
+  (define len (string-length sql))
+  (define escape? (eq? 'mysql (get-conf '(db dbd))))
+  (call-with-output-string
+    (lambda (port)
+      ;; in: the quote that ends the current literal, or #f
+      (let lp ((i 0) (in #f))
+        (when (< i len)
+          (let ((c (string-ref sql i)))
+            (cond
+             ((and in escape? (char=? c #\\) (< (1+ i) len))
+              (write-char c port)
+              (write-char (string-ref sql (1+ i)) port)
+              (lp (+ i 2) in))
+             ((eqv? c in)
+              (write-char #\' port)
+              (lp (1+ i) #f))
+             ((and in (char=? c #\')) ; in "..."
+              (display "''" port)
+              (lp (1+ i) in))
+             (in (write-char c port) (lp (1+ i) in))
+             ((memv c '(#\' #\"))
+              (write-char #\' port)
+              (lp (1+ i) c))
+             (else (write-char c port) (lp (1+ i) in)))))))))
 (define-syntax-rule (->end name arg)
-  (irregex-replace/all *double-quote-re* (-> end "~a ~a" name arg) "'"))
+  (single-quoted (-> end "~a ~a" name arg)))
 
 (define (->engine . engine)
   (match engine
@@ -689,7 +715,7 @@
     (format #f "exists (~a)" subquery)))
 
 (define (/literal str)
-  (format #f "'~a'" str))
+  (sql-quote (format #f "~a" str)))
 
 (define-syntax-rule (/id name)
   (make-sql-id 'name))

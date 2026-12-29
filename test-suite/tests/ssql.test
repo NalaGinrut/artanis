@@ -394,6 +394,38 @@
     )
 
   ;; Test mixed scenarios
+  (with-test-prefix "Values in the text of a statement"
+    (define evil "x' or 'a'='a")
+    (define quoted "'x'' or ''a''=''a'")
+
+    (pass-if-equal "sql-quote" quoted (sql-quote evil))
+    (pass-if-equal "without parameters"
+        (string-append "select * from t where name=" quoted ";")
+      (parameterize ((use-params? #f))
+        (->sql select * from 't (where #:name evil))))
+    (pass-if-equal "a double-quote in a value stays"
+        "select * from t where name='say \"hi\" or ''';"
+      (parameterize ((use-params? #f))
+        (->sql select * from 't (where #:name "say \"hi\" or '"))))
+    (pass-if-equal "double-quotes around a literal become single ones"
+        "select * from t where name='O''Hara' and x='a\"b';"
+      (->sql select * from 't (where "name=\"O'Hara\" and x='a\"b'")))
+    (pass-if-equal "/literal"
+        (string-append "select * from t where name=" quoted ";")
+      (->sql select * from 't (where (string-append "name=" (/literal evil)))))
+    (pass-if-equal "a template for a statement"
+        (string-append "select * from t where name=" quoted " and n='5'")
+      ((make-db-string-template "select * from t where name=${name} and n=${n}")
+       #:name evil #:n 5))
+    (pass-if-equal "a default value" "a='b'"
+      ((make-db-string-template "a=${x}" #:x "b")))
+    (pass-if-equal "MySQL takes a backslash for an escape" "'\\\\'' or 1=1'"
+      (let ((old (get-conf '(db dbd))))
+        (dynamic-wind
+          (lambda () (conf-set! '(db dbd) 'mysql))
+          (lambda () (sql-quote "\\' or 1=1"))
+          (lambda () (conf-set! '(db dbd) old))))))
+
   (with-test-prefix "Mixed scenarios"
     ;; Test that sql-type annotations are ignored when use-params? is #f
     (parameterize ((use-params? #f))
