@@ -545,3 +545,30 @@
        '(1)))
     )
   )
+
+(with-test-prefix "/literal in where"
+  (define (sql dbd text)
+    (let ((old (get-conf '(db dbd))))
+      (dynamic-wind
+        (lambda () (conf-set! '(db dbd) dbd))
+        (lambda ()
+          (call-with-values
+              (lambda ()
+                (->sql select * from 't
+                       (where (string-append "a=" (/literal text)))))
+            (lambda (sql . _) sql)))
+        (lambda () (conf-set! '(db dbd) old)))))
+  (define dbds '(postgresql mysql sqlite3))
+  (pass-if-equal "$ alone"
+      (make-list 3 "select * from t where a='$5';")
+    (map (lambda (d) (sql d "$5")) dbds))
+  (pass-if-equal "${x} isn't a place for a value"
+      '("select * from t where a=E'it''s \\x24{x} \\\\';"
+        "select * from t where a='it''s $\\{x} \\\\';"
+        "select * from t where a=('it''s $'||'{x} \\');")
+    (map (lambda (d) (sql d "it's ${x} \\")) dbds))
+  (pass-if-equal "$$ stays"
+      '("select * from t where a=E'\\x24$';"
+        "select * from t where a='$\\$';"
+        "select * from t where a=('$'||'$');")
+    (map (lambda (d) (sql d "$$")) dbds)))

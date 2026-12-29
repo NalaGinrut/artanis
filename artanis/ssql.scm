@@ -746,8 +746,23 @@
   (parameterize ((drop-tail-semicolon? #t))
     (format #f "exists (~a)" subquery)))
 
+;; NOTE: The text may go into a condition of where, where "${name}" is replaced
+;;       by a value, and "$$" by "$". So a "$" before "{" or "$" is written in
+;;       another way that the database reads as the same.
 (define (/literal str)
-  (sql-quote (format #f "~a" str)))
+  (let ((text (format #f "~a" str)))
+    (define (replace-dollar literal with)
+      (irregex-replace/all '(: "$" (look-ahead ("${"))) literal with))
+    (if (irregex-search '(: "$" ("${")) text)
+        (let ((literal (sql-quote text)))
+          (case (get-conf '(db dbd))
+            ((postgresql)
+             (string-append
+              "E" (replace-dollar (irregex-replace/all "\\\\" literal "\\\\")
+                                  "\\x24")))
+            ((mysql) (replace-dollar literal "$\\"))
+            (else (format #f "(~a)" (replace-dollar literal "$'||'")))))
+        (sql-quote text))))
 
 (define-syntax-rule (/id name)
   (make-sql-id 'name))
