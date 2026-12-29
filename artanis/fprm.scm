@@ -565,9 +565,9 @@
               (`(add-primary-keys ,keys)
                (call-with-values
                    (lambda ()
-                     (->sql alter table tname add primary key keys)))
-               (lambda (sql params)
-                 (DB-query conn sql #:params params)))
+                     (->sql alter table tname add primary key keys))
+                 (lambda (sql params)
+                   (DB-query conn sql #:params params))))
               ('(drop-primary-keys)
                (call-with-values
                    (lambda ()

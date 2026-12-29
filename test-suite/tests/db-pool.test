@@ -196,3 +196,19 @@
           (map count '("busy_timeout" "journal_mode" "synchronous")))
         (lambda ()
           (conf-set! '(db dbd) 'postgresql))))))
+
+(with-test-prefix "the keys of a table"
+  (pass-if-equal "added and dropped"
+      '("alter table t add primary key (a,b);"
+        "alter table t drop primary key;")
+    (quiet
+     (let* ((conn (get-conn-from-pool!))
+            (ddl ((@@ (artanis fprm) make-table-builder) conn))
+            (t (ddl 't '((a integer) (b integer))))
+            (last-query (lambda () (caddr (car (module-ref
+                                                (resolve-module '(dbi dbi))
+                                                'queries)))))
+            (add (begin (t 'add-primary-keys '(a b)) (last-query)))
+            (drop (begin (t 'drop-primary-keys) (last-query))))
+       (DB-close conn)
+       (list add drop)))))
