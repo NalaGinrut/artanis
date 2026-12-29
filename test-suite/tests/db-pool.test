@@ -1,0 +1,123 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === DB connection pool ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+;; A driver without a database: a connection is a vector #(id alive?).
+(define-module (dbi dbi)
+  #:export (dbi-open dbi-query dbi-params-query dbi-get_status dbi-close
+            dbi-get_row dbi-affected-rows dbi-conn-reset
+            up? opened))
+(define up? #t)
+(define opened 0)
+(define (dbi-open . _)
+  (when up? (set! opened (1+ opened)))
+  (vector opened up?))
+(define (dbi-close raw) (vector-set! raw 1 #f))
+(define (dbi-get_status raw)
+  (if (vector-ref raw 1) '(0 . "ok") '(1 . "no connection")))
+(define (dbi-query raw sql) #t)
+(define (dbi-params-query raw sql params) #t)
+(define (dbi-get_row raw) #f)
+(define (dbi-affected-rows raw) 0)
+(define (dbi-conn-reset raw) #t)
+
+(define-module (test db-pool)
+  #:use-module (artanis db)
+  #:use-module (artanis env)
+  #:use-module (artanis config)
+  #:use-module (artanis utils)
+  #:use-module (srfi srfi-1)
+  #:use-module (test-suite lib))
+
+(define raw-of (@@ (artanis db) <connection>-conn))
+(define size 3)
+(conf-set! 'database '(postgresql "u" "p" "db" (tcp "127.0.0.1:5432")))
+(conf-set! '(db dbd) 'postgresql)
+(conf-set! '(db poolsize) size)
+(conf-set! '(db pool) 'fixed)
+
+(define (idle) (map raw-of (queue-slots (*conn-pool*))))
+(define (set-up! up?)
+  (module-set! (resolve-module '(dbi dbi)) 'up? up?)
+  ;; An outage breaks every connection.
+  (when (not up?)
+    (for-each (lambda (raw) (vector-set! raw 1 #f)) (idle))))
+(define (status thunk)
+  (catch 'artanis-err (lambda () (thunk) 'ok) (lambda (k status . _) status)))
+;; What a request does.
+(define (request)
+  (status (lambda ()
+            (let ((conn (get-conn-from-pool!)))
+              (DB-query conn "select 1;" #:check? #f)
+              (DB-close conn)))))
+(define-syntax-rule (quiet body ...)
+  (parameterize ((current-output-port (%make-void-port "w"))
+                 (current-error-port (%make-void-port "w")))
+    body ...))
+
+(quiet (init-DB))
+
+(with-test-prefix "the size of the pool"
+  (pass-if-equal "at the beginning" size (length (idle)))
+  (pass-if-equal "a request gives its connection back" (list 'ok size)
+    (let ((ret (quiet (request)))) (list ret (length (idle)))))
+
+  (pass-if-equal "the database goes away while a request has a connection"
+      size
+    (quiet
+     (let ((conn (get-conn-from-pool!)))
+       (set-up! #f)
+       (vector-set! (raw-of conn) 1 #f)
+       (DB-close conn)
+       (length (idle)))))
+  (pass-if-equal "requests are refused then, and cost nothing"
+      (list '(503 503 503 503 503 503 503) size)
+    (quiet (let ((ret (map-in-order (lambda _ (request)) (iota 7))))
+             (list ret (length (idle))))))
+  (pass-if-equal "it works again when the database is back"
+      (list '(ok ok ok ok ok ok ok) size)
+    (quiet (set-up! #t)
+           (let ((ret (map-in-order (lambda _ (request)) (iota 7))))
+             (list ret (length (idle))))))
+  (pass-if "no broken connection is left"
+    (every (lambda (raw) (vector-ref raw 1)) (idle))))
+
+(with-test-prefix "one connection has one owner"
+  (pass-if-equal "closed twice" (list 500 size)
+    (quiet (let ((conn (get-conn-from-pool!)))
+             (DB-close conn)
+             (let ((ret (status (lambda () (DB-close conn)))))
+               (list ret (length (idle)))))))
+  (pass-if-equal "recycled twice" size
+    (quiet (let ((conn (get-conn-from-pool!)))
+             (recycle-DB-conn conn)
+             (recycle-DB-conn conn)
+             (length (idle)))))
+  (pass-if-equal "recycled again when another one has it" (- size size)
+    (quiet (let ((conn (get-conn-from-pool!)))
+             (recycle-DB-conn conn)
+             (let ((others (map-in-order (lambda _ (get-conn-from-pool!)) (iota size))))
+               (recycle-DB-conn conn)
+               (let ((ret (length (idle))))
+                 (for-each DB-close others)
+                 ret)))))
+  (pass-if-equal "it can't be used after it was given back" 500
+    (quiet (let ((conn (get-conn-from-pool!)))
+             (recycle-DB-conn conn)
+             (status (lambda () (DB-query conn "select 1;"))))))
+  (pass-if-equal "all are different" size
+    (length (delete-duplicates (idle) eq?))))

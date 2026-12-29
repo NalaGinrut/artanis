@@ -124,7 +124,10 @@
 (define-record-type <connection>
   (fields
    ;; status provides a simple way to avoid reopen or reclose
-   (mutable status) ; open or closed
+   ;; - open: it can be used.
+   ;; - closed: it was given back to the pool, see take-conn-or-#f.
+   ;; - doubtful: only in the pool, it may be broken, see ensure-conn!.
+   (mutable status)
    (mutable conn))) ; dbi raw connection
 
 (define (new-DB)
@@ -180,14 +183,17 @@
 
 (define (take-conn-or-#f)
   ;; Must be called with *conn-pool-mutex* held.
+  ;; NOTE: The caller gets an object of its own. The one that it gives back
+  ;;       stays 'closed for good, so whoever still has it can neither use the
+  ;;       connection nor give it back again while it belongs to another one.
   (and (not (queue-empty? (*conn-pool*)))
        (let ((conn (queue-out! (*conn-pool*))))
-         ;; DB-close marks a connection 'closed before recycling it and
-         ;; only DB-open used to flip it back. A caller that takes one
-         ;; straight from the pool (models, migrations, scripts) must get
-         ;; a connection DB-query accepts.
-         (<connection>-status-set! conn 'open)
-         conn)))
+         (make-<connection> (<connection>-status conn) (<connection>-conn conn)))))
+
+(define (put-conn-into-pool! status raw)
+  (with-mutex *conn-pool-mutex*
+    (queue-in! (*conn-pool*) (make-<connection> status raw))
+    (wake-up-conn-waiters!)))
 
 (define (wake-up-conn-waiters!)
   ;; Must be called with *conn-pool-mutex* held.
@@ -219,14 +225,14 @@
     (error get-conn-from-pool! "Seems the *conn-pool* wasn't well initialized!"
            (*conn-pool*)))
    ((with-mutex *conn-pool-mutex* (take-conn-or-#f))
-    => identity)
+    => ensure-conn!)
    (else
     (case (get-conf '(db pool))
       ((increase) (create-new-DB-conn))
       ((fixed)
        (let ((client (current-client)))
          (if (ragnarok-client? client)
-             (wait-for-conn-in-task client)
+             (ensure-conn! (wait-for-conn-in-task client))
              (no-conn-to-wait-for))))
       (else
        (throw 'artanis-err 500 get-conn-from-pool!
@@ -310,34 +316,77 @@
                   dbd (cdr result))
           #f))))
 
+(define (close-raw-conn raw)
+  (catch #t
+    (lambda () (dbi-close raw))
+    (lambda args #t)))
+
+;; A connection from the pool that may be broken: use it if it isn't, or open
+;; it again. If the database is still away then it goes back into the pool,
+;; so that the pool keeps its size, and the request is refused.
+(define (ensure-conn! conn)
+  (when (and (eq? 'doubtful (<connection>-status conn))
+             (not (reset-DB-conn-session! conn)))
+    (close-raw-conn (<connection>-conn conn))
+    (catch #t
+      (lambda ()
+        (<connection>-conn-set! conn (<connection>-conn (create-new-DB-conn))))
+      (lambda (k . args)
+        (put-conn-into-pool! 'doubtful (<connection>-conn conn))
+        (throw 'artanis-err 503 get-conn-from-pool!
+               "Can't connect to the database: ~a ~a" k args))))
+  (<connection>-status-set! conn 'open)
+  conn)
+
+;; Give the raw connection of CONN back to the pool.
+(define (give-back-conn! conn)
+  ;; Every recycled connection is reset before it goes back into the pool:
+  ;; there is no caller whose connection is safe to reuse untouched. Reset
+  ;; runs outside the pool mutex because it is a round trip to the server
+  ;; and no other thread should wait on the pool for it.
+  (let ((raw (<connection>-conn conn)))
+    (cond
+     ((reset-DB-conn-session! conn)
+      (put-conn-into-pool! 'open raw))
+     (else
+      ;; The connection could not be reset (dead backend, closed
+      ;; handle, an open transaction, or a DBD/guile-dbi without the
+      ;; primitive): make a new one instead of handing dirty state
+      ;; out. Close the old session first -- the handle is dropped,
+      ;; and its finalizer skips the backend close once the status is
+      ;; an error, so a live session would otherwise stay connected
+      ;; for the life of the process.
+      (close-raw-conn raw)
+      ;; If the database went away, then the idle ones are broken too.
+      (with-mutex *conn-pool-mutex*
+        (for-each (lambda (c) (<connection>-status-set! c 'doubtful))
+                  (queue-slots (*conn-pool*))))
+      ;; NOTE: It must go back in any case, the pool would never get another
+      ;;       one for it. When the database is away it's opened again by the
+      ;;       next one who needs it.
+      (let ((new (catch #t
+                   create-new-DB-conn
+                   (lambda (k . args)
+                     (format (current-error-port)
+                             "[~a] failed to replace a DB connection: ~a ~a~%"
+                             (get-conf '(db dbd)) k args)
+                     #f))))
+        (if new
+            (put-conn-into-pool! 'open (<connection>-conn new))
+            (put-conn-into-pool! 'doubtful raw)))))))
+
 (define (recycle-DB-conn conn)
   (cond
-   ((*conn-pool*)
-    ;; Every recycled connection is reset before it goes back into the pool:
-    ;; there is no caller whose connection is safe to reuse untouched. Reset
-    ;; runs outside the pool mutex because it is a round trip to the server
-    ;; and no other thread should wait on the pool for it.
-    (let ((reusable? (reset-DB-conn-session! conn)))
-      (with-mutex
-       *conn-pool-mutex*
-       (if reusable?
-           (queue-in! (*conn-pool*) conn)
-           (begin
-             ;; The connection could not be reset (dead backend, closed
-             ;; handle, an open transaction, or a DBD/guile-dbi without the
-             ;; primitive): make a new one instead of handing dirty state
-             ;; out. Close the old session first -- the handle is dropped,
-             ;; and its finalizer skips the backend close once the status is
-             ;; an error, so a live session would otherwise stay connected
-             ;; for the life of the process.
-             (catch #t
-               (lambda () (dbi-close (<connection>-conn conn)))
-               (lambda args #t))
-             (queue-in! (*conn-pool*) (create-new-DB-conn))))
-       (wake-up-conn-waiters!))))
-   (else
+   ((not (*conn-pool*))
     (error recycle-DB-conn "Seems the *conn-pool* wasn't well initialized!"
-           (*conn-pool*)))))
+           (*conn-pool*)))
+   ((eq? 'closed (<connection>-status conn))
+    ;; NOTE: Don't put it into the pool twice, two requests would get it.
+    (format (current-error-port)
+            "[WARNING] The DB connection ~a was already given back.~%" conn))
+   (else
+    (<connection>-status-set! conn 'closed)
+    (give-back-conn! conn))))
 
 (define (db-conn-failed-reason conn)
   (%db-conn-stat conn cdr))
@@ -375,7 +424,6 @@ PRAGMA busy_timeout = 5000;
     (if cur-conn
         cur-conn
         (let ((conn (get-conn-from-pool!)))
-          (<connection>-status-set! conn 'open)
           (rc-conn! rc conn)
           conn))))
 
@@ -444,9 +492,7 @@ PRAGMA busy_timeout = 5000;
    ((eq? (<connection>-status conn) 'closed)
     (throw 'artanis-err 500 DB-close
            "The connection ~a is already closed!" conn))
-   (else
-    (<connection>-status-set! conn 'closed)
-    (recycle-DB-conn conn))))
+   (else (recycle-DB-conn conn))))
 
 (define (DB-result-status conn)
   (cond
