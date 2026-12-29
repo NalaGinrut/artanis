@@ -23,7 +23,8 @@
   #:use-module ((rnrs bytevectors)
                 #:select (bytevector?
                           make-bytevector bytevector-length
-                          bytevector=? bytevector-copy))
+                          bytevector=? bytevector-copy
+                          bytevector-copy!))
   #:use-module (test-suite lib))
 
 ;; export all things for testing
@@ -39,6 +40,17 @@
       (and (string? hash)
            (string-prefix? "$argon2id$" hash)
            (argon2:verify-password hash "test-password"))))
+
+  (pass-if-equal "the salt is all random" '(16 #t)
+    (let ((salts (map (lambda (_) (generate-salt)) (iota 3))))
+      ;; The same memory isn't left in the second half.
+      (list (bytevector-length (car salts))
+            (= 3 (length (delete-duplicates
+                          (map (lambda (bv)
+                                 (let ((ret (make-bytevector 8)))
+                                   (bytevector-copy! bv 8 ret 0 8)
+                                   ret))
+                               salts)))))))
 
   (pass-if "argon2i basic hash and verify"
     (let ((hash (argon2:hash-password "test-password" #:variant 'argon2i)))

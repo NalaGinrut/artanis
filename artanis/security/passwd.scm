@@ -118,7 +118,8 @@
                       (variant->type variant)))
 
 (define (generate-salt)
-  (get-random-from-dev #:length *saltlen* #:bv? #t))
+  ;; NOTE: #:length counts hex chars, two per byte.
+  (get-random-from-dev #:length (* 2 *saltlen*) #:bv? #t))
 
 (define* (argon2:hash-password password
                                #:key
@@ -135,7 +136,7 @@
 
          (salt-bv (->bytevector salt))
          (salt-ptr (bytevector->pointer salt-bv))
-         (salt-len *saltlen*)
+         (salt-len (bytevector-length salt-bv))
 
          (encoded-len (compute-encoded-length
                        t-cost m-cost parallelism
