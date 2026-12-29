@@ -1,0 +1,119 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Uploaded files ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+(define-module (test upload)
+  #:use-module (artanis upload)
+  #:use-module (artanis utils)
+  #:use-module (rnrs bytevectors)
+  #:use-module ((rnrs io ports) #:select (open-bytevector-input-port))
+  #:use-module (web request)
+  #:use-module (web uri)
+  #:use-module (ice-9 ftw)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (test-suite lib))
+
+(eval-when (eval load compile)
+  (export-all-from-module! '(artanis route)))
+
+(setlocale LC_ALL "C.UTF-8")
+
+(define top (string-append (tmpnam) "-upload-test"))
+(define dir (string-append top "/upload"))
+(mkdir top)
+
+;; All files below top, as names relative to it.
+(define (files)
+  (let ((ret '()))
+    (nftw top (lambda (name st flag base level)
+                (when (eq? flag 'regular)
+                  (set! ret (cons (substring name (1+ (string-length top))) ret)))
+                #t))
+    (sort ret string<?)))
+
+;; Store an uploaded file that the client calls name. Returns what is there
+;; afterwards, or the status; then it's removed.
+(define* (store name #:key (renamer #f))
+  (mkdir dir)
+  (let ((ret (catch 'artanis-err
+               (lambda ()
+                 ((make-mfd-dumper (string->utf8 "xDATAx") #:path dir)
+                  (make-mfd "form-data" "file" name 1 4 "text/plain")
+                  #:renamer renamer)
+                 (map (lambda (f)
+                        (cons f (call-with-input-file (string-append top "/" f)
+                                  get-string-all)))
+                      (files)))
+               (lambda (k status . _) status))))
+    (for-each (lambda (f) (system* "rm" "-rf" (string-append top "/" f)))
+              (scandir top (lambda (f) (not (member f '("." ".."))))))
+    ret))
+
+(with-test-prefix "the name of an uploaded file"
+  (for-each
+   (lambda (c)
+     (pass-if-equal (format #f "~s" (car c)) (cdr c) (store (car c))))
+   `(("a.txt" ("upload/a.txt" . "DATA"))
+     ("猫 1.txt" ("upload/猫 1.txt" . "DATA"))
+     ("a..b.txt" ("upload/a..b.txt" . "DATA"))
+     ("C:\\pics\\a.txt" ("upload/a.txt" . "DATA"))
+     ("d/a.txt" ("upload/a.txt" . "DATA"))
+     ("../a.txt" ("upload/a.txt" . "DATA"))
+     ("/etc/a.txt" ("upload/a.txt" . "DATA"))
+     (,(string-append "a.txt" (string #\nul) ".png") . 400)
+     (".." . 400)
+     ("d/" . ())
+     ("" . ())
+     (#f . ())))
+
+  (pass-if-equal "renamed, in a directory" '(("upload/d/b.txt" . "DATA"))
+    (store "a.txt" #:renamer (lambda (old) "d/b.txt")))
+  (pass-if-equal "a renamer that uses the old name" 400
+    (store "../a.txt" #:renamer (lambda (old) (string-append "d/../" old))))
+  (pass-if-equal "a fixed new name, not a file" '(("upload/b.txt" . "DATA"))
+    (store #f #:renamer "b.txt"))
+  (pass-if-equal "a renamer that gives no name" 500
+    (store "a.txt" #:renamer (lambda (old) #f)))
+  (pass-if-equal "a renamer that gives an empty name" '()
+    (store "a.txt" #:renamer (lambda (old) ""))))
+
+;; What #:from-post '(store ...) does: a form with a text field and two files.
+(with-test-prefix "upload by a form"
+  (define crlf "\r\n")
+  (define (part . args) (string-concatenate `("--B" ,crlf ,@args ,crlf)))
+  (define (file name data)
+    (part "Content-Disposition: form-data; name=\"f\"; filename=\"" name "\""
+          crlf "Content-Type: text/plain" crlf crlf data))
+  (define body
+    (string->utf8
+     (string-append
+      (part "Content-Disposition: form-data; name=\"t\"" crlf crlf "text")
+      (file "猫.txt" "DATA") (file "../b.txt" "MORE") "--B--" crlf)))
+  (define rc
+    (make-route-context #f #f #f
+                        (build-request
+                         (string->uri "http://localhost/") #:method 'POST
+                         #:port (open-bytevector-input-port body)
+                         #:headers '((content-type multipart/form-data
+                                                   (boundary . "B"))))
+                        "/" #f 'POST #f #f body #f '() '() #f #f #f))
+  (mkdir dir)
+  (pass-if-equal "sizes and names" '(success (4 4) ("b.txt" "猫.txt"))
+    (store-uploaded-files rc #:path dir #:simple-ret? #f))
+  (pass-if-equal "files" '("upload/b.txt" "upload/猫.txt") (files))
+  (system* "rm" "-rf" dir))
+
+(rmdir top)

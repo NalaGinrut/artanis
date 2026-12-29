@@ -191,6 +191,12 @@
      (else (throw 'artanis-err 400 parse-mfds
                   "Wrong multipart form body ~a!" body)))))
 
+;; The name of the file that the client gives, without any directory. Some
+;; clients send the whole path, with "/" or "\".
+(define (client-filename name)
+  (let ((i (string-rindex name (lambda (c) (memv c '(#\/ #\\))))))
+    (if i (substring name (1+ i)) name)))
+
 (define* (make-mfd-dumper body #:key (path (current-upload-path))
                           (uid #f) (gid #f) (path-mode #o775)
                           (mode #o664) (sync #f))
@@ -209,12 +215,18 @@
                   "Invalid renamer ~a!" renamer))))
   (lambda* (mfd #:key (renamer #f) (repath #f))
     (let* ((oldname (mfd-filename mfd))
-           (filename (or (gen-new-name oldname renamer) oldname))
+           (filename (if renamer
+                         (gen-new-name oldname renamer)
+                         (and oldname (client-filename oldname))))
            (target-path (or repath path)))
       ;; iif the mfd is a valid file
       (when (and filename (string? filename) (not (string-null? filename)))
+        ;; A renamer may put the name from the client into its result.
+        (when (not (static-path-safe? filename))
+          (throw 'artanis-err 400 make-mfd-dumper
+                 "Invalid name of an uploaded file ~s" filename))
         (let* ((real-path (format #f "~a/~a" target-path (dirname filename)))
-               (des-file (format #f "~a/~a" real-path filename)))
+               (des-file (format #f "~a/~a" real-path (basename filename))))
           (checkout-the-path real-path path-mode)
           (let ((fp (open-file des-file "wb")))
             (put-bv fp body (mfd-begin mfd) (mfd-end mfd))
@@ -242,7 +254,9 @@
                                (uid #f) (gid #f) (simple-ret? #t) (need-mfd? #f)
                                (mode #o664) (path-mode #o775) (sync #f))
   (define (get-slist mfds) (filter-map mfd-size mfds))
-  (define (get-flist mfds) (filter-map mfd-filename mfds))
+  ;; The names that the files are stored with.
+  (define (get-flist mfds)
+    (filter-map (lambda (m) (and=> (mfd-filename m) client-filename)) mfds))
   (define (finalize-mfds boundry)
     (let ((mfds (parse-mfds (string->utf8 (string-append "--" boundry))
                             (rc-body rc)))
