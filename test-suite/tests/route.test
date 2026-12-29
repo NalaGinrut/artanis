@@ -92,6 +92,10 @@
   (pass-if-equal "a rule that is defined again" "new y" (fetch "/again/y"))
   (pass-if-equal "a rule with a regexp" '("regexp" "key a*b")
     (map fetch '("/re/aab" "/re/a*b")))
+  (pass-if-equal "a key is decoded" '("key a+b" "key a+b" "key a b" "key a/b" "key 猫")
+    (map fetch '("/re/a+b" "/re/a%2Bb" "/re/a%20b" "/re/a%2Fb" "/re/%E7%8C%AB")))
+  (pass-if-equal "a key that can't be decoded" 400
+    (fetch "/re/a%ff"))
   (pass-if-equal "a static file" "file" (fetch "/t/a.js"))
   (pass-if-equal "no such static file, but a page" "page b.js" (fetch "/t/b.js"))
   (pass-if-equal "no such static file" 404 (fetch "/none/b.js"))

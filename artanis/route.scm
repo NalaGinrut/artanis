@@ -196,6 +196,15 @@
 
 ;; init key-bindings table
 (define (init-rule-key-bindings! rc)
+  (define (decode str)
+    (catch #t
+      ;; NOTE: "+" is a space only in a query or a form.
+      (lambda () (uri-decode str #:decode-plus-to-space? #f))
+      (lambda _
+        (throw 'artanis-err 400 init-rule-key-bindings!
+               "Client ~a had visited a path which can't be decoded: ~a"
+               (REASON-TEXT (remote-info (rc-req rc)))
+               (REASON-TEXT (rc-path rc))))))
   (let* ((m (irregex-search (rc-re rc) (rc-path rc)))
          (num (irregex-match-num-submatches m)))
     ;; NOTE: path segments arrive percent-encoded (a Chinese slug is
@@ -203,7 +212,7 @@
     ;;       as init-query! does for the query string. Without it, a
     ;;       non-ASCII path parameter never matches what's stored.
     (rc-bt! rc
-            (map (lambda (k i) (cons k (uri-decode (irregex-match-substring m i))))
+            (map (lambda (k i) (cons k (decode (irregex-match-substring m i))))
                  (rc-keys rc) (iota num 1)))))
 
 (define (init-query! rc)
