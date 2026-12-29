@@ -1,0 +1,39 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === art migrate ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+(define-module (test migrate)
+  #:use-module (artanis commands migrate)
+  #:use-module (test-suite lib))
+
+(define latest-migrations (@@ (artanis commands migrate) latest-migrations))
+(define files
+  '("." ".." "README" "zoo_20260102000000.scm" "ant_20260103000000.scm"
+    "zoo_20260104000000.scm" "ant_add_leg_20260105000000.scm"
+    "bee_20260101000000.scm" "cat_20260101000000.scm" "old.scm"
+    "ant_20260103000000.scm~" "x_2026.scm"))
+
+(with-test-prefix "--all"
+  (pass-if-equal "up, the older ones first"
+      '("bee_20260101000000.scm" "cat_20260101000000.scm"
+        "ant_20260103000000.scm" "zoo_20260104000000.scm"
+        "ant_add_leg_20260105000000.scm")
+    (latest-migrations files 'up))
+  (pass-if-equal "down, the newer ones first"
+      (reverse (latest-migrations files 'up))
+    (latest-migrations files 'down))
+  (pass-if-equal "none" '() (latest-migrations '("." "..") 'up)))

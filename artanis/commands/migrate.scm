@@ -67,6 +67,30 @@
                (cons (cons 'version (irregex-match-substring m 1)) ret))))
      (else (lp (cdr next) ret)))))
 
+;; The latest migration of each name, in the order in which they have to run:
+;; the older ones first, since a table is created before it's changed, and the
+;; other way around for `down'.
+(define (latest-migrations files op)
+  (define re (string->irregex "^(.+)_(\\d{14})\\.scm$"))
+  (define latest (make-hash-table))
+  (define time cadr)
+  (for-each
+   (lambda (f)
+     (and=> (irregex-match re f)
+            (lambda (m)
+              (let ((name (irregex-match-substring m 1))
+                    (new (list f (irregex-match-substring m 2))))
+                (define old (hash-ref latest name))
+                (when (or (not old) (string<? (time old) (time new)))
+                  (hash-set! latest name new))))))
+   files)
+  (let ((sorted (sort (hash-map->list (lambda (_ m) m) latest)
+                      (lambda (a b)
+                        (or (string<? (time a) (time b))
+                            (and (string=? (time a) (time b))
+                                 (string<? (car a) (car b))))))))
+    (map car (if (eq? op 'down) (reverse sorted) sorted))))
+
 (define (%migrate op name opts)
   (define *mfile-re*
     (string->irregex (format #f "^(~a)_(\\d{14})\\.scm$" name)))
@@ -94,32 +118,8 @@
               `(db migration ,(string->symbol (gen-migrate-module-name f))))))
       ((module-ref m 'migrator) op)))
   (define (find-all-latest-migration)
-    (define re (string->irregex "^(.+)_(\\d{14})\\.scm$"))
-    (define (is-valid-mfile? f)
-      (irregex-match re f))
-    (let ((fl (sort (scandir path is-valid-mfile?) string-ci<?)))
-      (map
-       (lambda (x) (format #f "~a/~a_~a.scm" path (car x) (cdr x)))
-       (fold (lambda (f p)
-               (cond
-                ((irregex-match re f)
-                 => (lambda (m)
-                      (let ((mname (irregex-match-substring m 1))
-                            (timestamp (string->number (irregex-match-substring m 2))))
-                        (match p
-                          (() (cons (cons mname timestamp) p))
-                          (((mname-last . timestamp-last) rest ...)
-                           (cond
-                            ((string=? mname mname-last)
-                             (if (> timestamp timestamp-last)
-                                 (cons (cons mname timestamp) (cdr p))
-                                 p))
-                            (else
-                             (cons (cons mname timestamp) p))))))))
-
-                (else p)))
-             '()
-             fl))))
+    (map (lambda (f) (format #f "~a/~a" path f))
+         (latest-migrations (scandir path) op)))
   (define (gen-migrate)
     (match name
       ('--all (find-all-latest-migration))
