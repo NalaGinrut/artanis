@@ -520,10 +520,8 @@
 
 ;; When you don't want to use cache, use static-page-emitter.
 (define* (static-page-emitter rc #:key (dir #f))
-  (let ((path (catch #t
-                (lambda () (uri-decode (rc-path rc)))
-                (lambda _ #f)))) ; not a valid encoding
-    (when (not (and path (static-path-safe? path)))
+  (let ((path (decode-static-path (rc-path rc))))
+    (when (not path)
       (throw 'artanis-err 404 static-page-emitter
              "Invalid path of a static file ~s" (rc-path rc)))
     (emit-response-with-file (if dir

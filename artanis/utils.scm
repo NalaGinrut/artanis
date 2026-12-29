@@ -107,7 +107,7 @@
             out-of-system-resources? allow-long-live-connection?
             free-JS-announcement gen-cache-file current-route-cache
             gnu-locale->http-lang-tag http-lang-tag->gnu-locale
-            sxml-query sxml-replace! static-path-safe?)
+            sxml-query sxml-replace! static-path-safe? decode-static-path)
   #:re-export (the-environment
                utf8->string
                bytevector?
@@ -333,6 +333,15 @@
   (and (not (string-any char-set:iso-control path))
        (not (any (lambda (step) (member step '("." "..")))
                  (string-split path #\/)))))
+
+;; The name of a static file that the path of a URL asks for, #f if it isn't
+;; valid. %XX is decoded, "+" is only itself in a path (RFC 3986 3.3), it's a
+;; space in a query string only.
+(define (decode-static-path path)
+  (let ((name (catch #t
+                (lambda () (uri-decode path #:decode-plus-to-space? #f))
+                (lambda _ #f)))) ; not a valid encoding
+    (and name (static-path-safe? name) name)))
 
 (define-syntax-rule (static-filename path)
   (if (current-toplevel)

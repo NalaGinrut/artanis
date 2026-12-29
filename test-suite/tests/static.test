@@ -59,6 +59,10 @@
 (get "^/.+\\.txt$" #:cache '(static) (lambda (rc) (:cache rc)))
 (put "beside.txt" "beside")
 (put "pub/a.txt" "root")
+(put "pub/a b.json" "space")
+(put "pub/a+b.json" "plus")
+(put "pub/a%41.json" "percent")
+(put "pub/猫 1+.txt" "cat")
 
 ;; What a GET of path answers: the body, or the status when it's not 200.
 (define (fetch path)
@@ -87,10 +91,21 @@
      ("/../beside.json" . 404)
      ("/%2e%2e/beside.json" . 404)
      ("/%ff.json" . 404)
+     ("/a%20b.json" . "space")
+     ("/a+b.json" . "plus")
+     ("/a%2Bb.json" . "plus")
+     ("/a%2541.json" . "percent")
+     ("/a%41.json" . 404)
      ("/a.txt" . "root")
-     ("/../beside.txt" . 404))))
+     ("/%E7%8C%AB%201+.txt" . "cat")
+     ("/../beside.txt" . 404)
+     ("/%2e%2e/beside.txt" . 404)
+     ("/%2e%2e%2fbeside.txt" . 404)
+     ("/a.txt%00.txt" . 404)
+     ("/%ff.txt" . 404))))
 
 (for-each (lambda (f) (delete-file (string-append top "/" f)))
           '("beside.json" "beside.txt" "pub/a.json" "pub/css/b.json"
-            "pub/a..c.json" "pub/猫 1.json" "pub/a.txt"))
+            "pub/a..c.json" "pub/猫 1.json" "pub/a.txt" "pub/a b.json"
+            "pub/a+b.json" "pub/a%41.json" "pub/猫 1+.txt"))
 (for-each (lambda (d) (rmdir (string-append top d))) '("/pub/css" "/pub" ""))
