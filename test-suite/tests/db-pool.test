@@ -20,17 +20,20 @@
 (define-module (dbi dbi)
   #:export (dbi-open dbi-query dbi-params-query dbi-get_status dbi-close
             dbi-get_row dbi-affected-rows dbi-conn-reset
-            up? opened))
+            up? opened queries))
 (define up? #t)
 (define opened 0)
+(define queries '())                            ; the last one first
 (define (dbi-open . _)
   (when up? (set! opened (1+ opened)))
   (vector opened up?))
 (define (dbi-close raw) (vector-set! raw 1 #f))
 (define (dbi-get_status raw)
-  (if (vector-ref raw 1) '(0 . "ok") '(1 . "no connection")))
-(define (dbi-query raw sql) #t)
-(define (dbi-params-query raw sql params) #t)
+  (if (vector-ref raw 1) '(0 . "ok") '(2006 . "no connection")))
+(define (dbi-query raw sql) (dbi-params-query raw sql #f))
+(define (dbi-params-query raw sql params)
+  (set! queries (cons (list (vector-ref raw 0) (vector-ref raw 1) sql params)
+                      queries)))
 (define (dbi-get_row raw) #f)
 (define (dbi-affected-rows raw) 0)
 (define (dbi-conn-reset raw) #t)
@@ -121,3 +124,36 @@
              (status (lambda () (DB-query conn "select 1;"))))))
   (pass-if-equal "all are different" size
     (length (delete-duplicates (idle) eq?))))
+
+(with-test-prefix "MySQL closed the connection"
+  ;; The driver tells 2006 then, so DB-query can open it again.
+  (define-syntax-rule (with-mysql body ...)
+    (dynamic-wind
+      (lambda () (conf-set! '(db dbd) 'mysql))
+      (lambda () (quiet body ...))
+      (lambda () (conf-set! '(db dbd) 'postgresql))))
+  (define (last-query) (car (@@ (dbi dbi) queries)))
+  (pass-if-equal "before a query" (list #t '("select ?" (1)) size)
+    (with-mysql
+     (let ((conn (get-conn-from-pool!)))
+       (vector-set! (raw-of conn) 1 #f)
+       (let* ((ret (DB-query conn "select ?" #:params '(1)))
+              (query (last-query)))
+         (DB-close conn)
+         (list (and (eq? ret conn) (cadr query)) (cddr query)
+               (length (idle)))))))
+  (pass-if-equal "found out by the query" (list #t #t '("select ?" (1)) size)
+    (with-mysql
+     (let ((conn (get-conn-from-pool!))
+           (dbi (resolve-module '(dbi dbi)))
+           (query (@@ (dbi dbi) dbi-params-query)))
+       (module-set! dbi 'dbi-params-query
+                    (lambda (raw sql params)
+                      (module-set! dbi 'dbi-params-query query)
+                      (vector-set! raw 1 #f)))
+       (let* ((ret (DB-query conn "select ?" #:params '(1)))
+              (query (last-query)))
+         (let ((same? (= (car query) (vector-ref (raw-of conn) 0))))
+           (DB-close conn)
+           (list (and (eq? ret conn) same?) (cadr query) (cddr query)
+                 (length (idle)))))))))

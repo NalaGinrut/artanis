@@ -455,7 +455,7 @@ PRAGMA busy_timeout = 5000;
              "Can't query from a closed connection ~a!~%" conn))
      ((db-conn-is-closed? conn)
       (recreate-DB-conn!)
-      (DB-query conn sql #:check? check?))
+      (DB-query conn sql #:check? check? #:params params))
      ((not (string? sql))
       (throw 'artanis-err 500 DB-query
              "Invalid SQL string ~a!~%" sql))
@@ -472,7 +472,10 @@ PRAGMA busy_timeout = 5000;
         (cond
          ((db-conn-is-closed? conn)
           (DEBUG "[~a] DB connection was closed, reconnect it ...~%" dbd)
-          (DB-query (create-new-DB-conn) sql #:check? check?))
+          ;; NOTE: The new one stays in conn, whose owner reads the result from
+          ;;       it, and gives it back to the pool.
+          (recreate-DB-conn!)
+          (DB-query conn sql #:check? check? #:params params))
          (else
           (format (current-error-port) "SQL: ~a~%" sql)
           (when params
