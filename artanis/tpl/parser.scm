@@ -116,7 +116,7 @@
 
    (tpls (tpls tpl) : (string-concatenate (list $1 $2))
          (tpl) : $1
-         (*eoi*) : *eof-object*)
+         (*eoi*) : "")
 
    (tpl (html) : (string-trim-both $1)
         (include) : (include-the-file (cdr $1))

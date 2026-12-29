@@ -1,0 +1,72 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Templates ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+(define-module (test tpl)
+  #:use-module (artanis tpl)
+  #:use-module (artanis env)
+  #:use-module (artanis utils)
+  #:use-module (test-suite lib))
+
+(define x "X")
+(define (render str)
+  (call-with-output-string
+    (lambda (port)
+      (parameterize ((current-output-port port))
+        (local-eval-string ((@@ (artanis tpl) tpl->expr) str)
+                           (the-environment))))))
+(define-syntax-rule (tpl name expected str)
+  (pass-if-equal name expected (render str)))
+
+(with-test-prefix "code in HTML"
+  (tpl "a value" "<p>X</p><i>X</i>" "<p><%= x %></p><i><%= x %></i>")
+  (tpl "in quotes" "<a href=\"X\">k</a><i>X</i>"
+       "<a href=\"<%= x %>\">k</a><i><%= x %></i>")
+  (tpl "in single quotes" "<a href='X'>k</a><i>X</i>"
+       "<a href='<%= x %>'>k</a><i><%= x %></i>")
+  (tpl "a quote behind it" "<p>X's \"book\"</p><i>X</i>"
+       "<p><%= x %>'s \"book\"</p><i><%= x %></i>")
+  (tpl "an odd quote" "<p>5\" X</p>" "<p>5\" <%= x %></p>")
+  (tpl "a quote at the beginning" "'hi' X" "'hi' <%= x %>")
+  (tpl "no space" "aXb12" "a<%=x%>b<%(display 1)%>2")
+  (tpl "around HTML" "<b>X</b><b>X</b>"
+       "<% (for-each (lambda (i) %><b><%= x %></b><% ) '(1 2)) %>")
+  (tpl "< at the end" "a <" "a <")
+  (tpl "no code" "a" "a")
+  (tpl "nothing" "" "")
+  (tpl "only blank code" "" "<% %>"))
+
+(with-test-prefix "the end of the code"
+  (tpl "%> in a string" "a%>b." "<%= \"a%>b\" %>.")
+  (tpl "a quote in a string" "a\"b." "<%= \"a\\\"b\" %>.")
+  (tpl "a quote as a character" "\"." "<%= #\\\" %>.")
+  (tpl "% in the code" "7%." "<%= (string-append \"7\" (string #\\%)) %>.")
+  (tpl "a comment" "X." "<%= x ; it's the \"value\"\n %>.")
+  (tpl "a comment at the end" "X." "<%= x ; the value %>.")
+  (tpl "a quote in a comment" "X. 1" "<%= x ; the \"value %>. <%= 1 %>")
+  (tpl "%> in a comment over more lines" "X. 1"
+       "<%= x #| \" %> #| a |# \n b |# %>. <%= 1 %>")
+  (tpl "a comment of one expression" "X.Y" "<%= #;(a \"%>\") x %>.Y")
+  (tpl "only a comment" "ab" "a<% ; it's \" %>b"))
+
+(with-test-prefix "a backslash in HTML"
+  (tpl "doubled" "\\n \\d \\\\" "\\\\n \\\\d \\\\\\\\")
+  (tpl "an escape of Scheme" "a\nbAc X" "a\\nb\\x41c <%= x %>")
+  (tpl "a character of JS" "\\ud83d\\ude00 \\u{1f600}." "\\ud83d\\ude00 \\u{1f600}.")
+  (tpl "a regular expression" "/\\d+\\.\\s\\/\\x4/" "/\\d+\\.\\s\\/\\x4/")
+  (tpl "before a quote" "\"a\\\"b\" X" "\"a\\\"b\" <%= x %>")
+  (tpl "at the end" "a\\" "a\\"))

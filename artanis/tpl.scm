@@ -43,8 +43,9 @@
          (cache-is-old? cfile file)
          (cat file #f))))
 
+;; NOTE: There may be nothing to run in it, but "(begin)" isn't valid.
 (define (tpl->expr tpl)
-  (call-with-input-string tpl tpl-read))
+  (string-append (call-with-input-string tpl tpl-read) " #t"))
 
 (define (cache-the-file expr ofile)
   (let* ((cdir (format #f "~a/cache/tpl/~a/"

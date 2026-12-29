@@ -1530,16 +1530,14 @@ controller name automatically.
 If you don't use the MVC, and are rather writing all in one script
 file loading GNU Artanis modules. Then you don't need to follow this rule.
 
-*NOTE:* Don't wrap code in double-quotes, for example:
-#+BEGIN_SRC html
-<a href="<%= my-url %>">click me</a> <!-- Wrong! -->
-<a href=<%= my-url %> >click me</a> <!-- Correct! -->
-#+END_SRC
+Code may stand in double-quotes, for example in an attribute:
+#+begin_src html
+<a href="<%= my-url %>">click me</a>
+#+end_src
+The value is shown as it is. If it may hold a double-quote, escape it first.
 
-If you need to output a double-quoted string, please use src_scheme[:exports code]{object->string} to convert in Scheme first.
-#+BEGIN_SRC html
-<a href=<%= (object->string my-url) %> >click me</a> <!-- If my-url is not properly quoted -->
-#+END_SRC
+*NOTE:* A backslash in a template works as in a string of Scheme: src_scheme[:exports code]{\n} is a line break, so it
+has to be doubled for a "\n" of JavaScript. One that means nothing in Scheme, e.g. "\d" of a regular expression, stays as it is.
 
 #+begin_src scheme
 (get "/test"

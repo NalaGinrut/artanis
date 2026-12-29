@@ -19,11 +19,9 @@
 
 (define-module (artanis tpl lexer)
   #:use-module (artanis tpl utils)
-  #:use-module (artanis irregex)
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 receive)
   #:use-module (system base lalr)
-  #:use-module ((rnrs) #:select (define-record-type))
   #:export (make-tpl-tokenizer
             debug-tpl-tokenizer))
 
@@ -32,148 +30,108 @@
 (define smiddle #\%)
 (define sshow #\=)
 (define scmd #\@)
-(define end-sign (string-append "\\\"" (string smiddle)))
 
-(define-record-type lex-ctx
-  (fields
-   (mutable enter-string)
-   (mutable code-start)
-   (mutable cmd-start)
-   (mutable last-char)))
-
-(define (new-ctx)
-  (make-lex-ctx #f #f #f #\nl))
-
-(define* (next-is-code-start? c port ctx #:optional (mode 'type))
-  (let ((c2 (peek-char port))
-        (enter-string (lex-ctx-enter-string ctx)))
-    (cond
-     ((and (not enter-string) (char=? c sstart) (char=? c2 smiddle))
-      (case mode
-        ((type)
-         (read-char port)
-         (let ((c3 (peek-char port)))
-           (cond
-            ((char=? c3 sshow)
-             (read-char port)
-             'disp-code)
-            (else
-             (read-char port)
-             'code))))
-        ((check) #t)
-        (else (throw 'artanis-err 500 next-is-code-start?
-                     "invalid mode `~a'" mode))))
-     (else #f))))
-
-(define (read-code port)
-  (read-delimited end-sign port 'peek))
-
-;; FIXME: how about recursive embedded tpl?
-;;        My vote is that never support it!
-(define (get-the-code port ctx)
-  (let ((enter-string (lex-ctx-enter-string ctx)))
-    (let lp((code (read-code port)) (ret '()))
-      (let ((c (read-char port)))
+;; What stands between "<%" or "<%=" and "%>". A "%>" in a string or in a block
+;; comment of Scheme doesn't end it, but it does in a line comment.
+(define (get-the-code port)
+  ;; in: 'string, 'line-comment, the depth of block comments, or #f
+  (let lp ((ret '()) (in #f))
+    (let* ((c (read-char port))
+           (c2 (if (eof-object? c) c (peek-char port))))
+      (define (next in) (lp (cons c ret) in))
+      (define (next2 in) (lp (cons* (read-char port) c ret) in))
+      (define (is? a b) (and (char=? c a) (eqv? c2 b)))
+      (cond
+       ((eof-object? c)
+        (throw 'artanis-err 500 get-the-code
+               "Invalid template text! No proper end sign!"))
+       ((number? in)
         (cond
-         ((eof-object? c)
-          (throw 'artanis-err 500 get-the-code
-                 "Invalid template text! No proper end sign!"))
-         ((and (not enter-string) (char=? c smiddle) (char=? (peek-char port) ssend))
-          (read-char port) ; skip ssend
-          (string-concatenate-reverse (cons code ret))) ; exit
-         ((char=? #\" c)
-          (lex-ctx-enter-string-set! ctx (not enter-string))
-          (lex-ctx-last-char-set! ctx c)
-          (lp (read-code port) (cons "\"" (cons code ret))))
-         ((and (char=? c #\\) (char=? #\" (peek-char port)))
-          (lex-ctx-enter-string-set! ctx #t)
-          (read-char port)
-          (lex-ctx-last-char-set! ctx c)
-          (lp (read-code port) (cons code ret)))
-         (else
-          (lex-ctx-enter-string-set! ctx c)
-          (lp (read-code port) (cons (string c) (cons code ret)))))))))
+         ((is? #\# #\|) (next2 (1+ in)))
+         ((is? #\| #\#) (next2 (if (= in 1) #f (1- in))))
+         (else (next in))))
+       ((and (not (eq? in 'string)) (is? smiddle ssend))
+        (read-char port)
+        (reverse-list->string ret))
+       ((eq? in 'line-comment)
+        (next (if (char=? c #\newline) #f in)))
+       ((and (char=? c #\\) (char? c2))
+        ;; NOTE: "\"" in a string, or #\" outside of it.
+        (next2 in))
+       ((char=? c #\") (next (if in #f 'string)))
+       (in (next in))
+       ((is? #\# #\|) (next2 1))
+       ((is? #\# #\;) (next2 #f))
+       ((char=? c #\;) (next 'line-comment))
+       (else (next #f))))))
 
-;; NOTE: Don't wrap code in double-quotes, for example:
-;; 1. <a href="<%= my-url %>">click me</a> (Wrong!)
-;; 2. <a href=<%= my-url %>>click me</a> (Correct!)
-;;    If you need to output a string, please use object->string to convert
-;;    in Scheme first.
-(define (read-html port)
-  (irregex-replace/all "\"" (read-delimited "<" port 'peek) "\\\""))
-
-(define (get-the-html port ctx)
-  (let ((enter-string (lex-ctx-enter-string ctx))
-        (code-start (lex-ctx-code-start ctx)))
-    (let lp((html (read-html port)) (ret '()))
-      (let ((c (read-char port)))
-        (cond
-         ((or (eof-object? c)
-              (and (not enter-string)
-                   (or (next-is-code-start? c port ctx 'check)
-                       (next-is-cmd-start? c port ctx 'check))))
-          (unget-char1 c port) ; #\<
-          (string-concatenate
-           `("(display \""
-             ,(string-concatenate-reverse (cons html ret))
-             "\")"))) ; exit
-         ((char=? #\" c)
-          (lex-ctx-enter-string-set! ctx (not enter-string))
-          (lp (read-html port) (cons html ret)))
-         (else
-          (lp (read-html port) (cons (string c) (cons html ret)))))))))
-
-(define* (next-is-cmd-start? c port ctx #:optional (mode 'type))
-  (let ((c2 (peek-char port))
-        (enter-string (lex-ctx-enter-string ctx)))
+;; What stands behind "\" in HTML.
+;; NOTE: HTML becomes a string of Scheme, so a "\" has to be written as "\\",
+;;       and "\n" is a line break. Those which mean nothing in Scheme stay as
+;;       they are, e.g. "\d" of a regexp in JS.
+(define (read-escape port)
+  ;; It needs N digits, and they have to be a character.
+  (define (hex-escape c n)
+    (let lp ((i 0) (digits '()))
+      (let ((d (peek-char port)))
+        (if (and (< i n) (char? d) (char-set-contains? char-set:hex-digit d))
+            (lp (1+ i) (cons (read-char port) digits))
+            (let* ((str (reverse-list->string digits))
+                   (code (and (= i n) (string->number str 16))))
+              (string-append
+               (if (and code (or (< code #xd800) (< #xdfff code #x110000)))
+                   "\\"
+                   "\\\\")
+               (string c) str))))))
+  (let ((c (read-char port)))
     (cond
-     ((and (not enter-string) (char=? c sstart) (char=? c2 scmd))
-      (case mode
-        ((type)
-         (read-char port) ; skip scmd
-         (let ((cmd (read-delimited " \n\t" port)))
-           (string->symbol cmd)))
-        ((check) #t)
-        (else (throw 'artanis-err 500 next-is-code-start?
-                     "invalid mode `~a'" mode))))
-     (else #f))))
+     ((eof-object? c) "\\\\")
+     ((char=? c #\") "\\\\\\\"")
+     ((memv c '(#\\ #\newline #\( #\| #\0 #\a #\b #\f #\n #\r #\t #\v))
+      (string #\\ c))
+     ((char=? c #\x) (hex-escape c 2))
+     ((char=? c #\u) (hex-escape c 4))
+     ((char=? c #\U) (hex-escape c 6))
+     (else (unread-char c port) "\\\\"))))
 
-(define (next-token port ctx)
-  (let* ((enter-string (lex-ctx-enter-string ctx))
-         (code-start (lex-ctx-code-start ctx))
-         (cmd-start (lex-ctx-cmd-start ctx))
-         (last-char (lex-ctx-last-char ctx))
-         (c (read-char port))
-         (next (lambda ()
-                 (lex-ctx-last-char-set! ctx c)
-                 (next-token port ctx))))
+;; Everything before the next "<%" or "<@", as code that shows it.
+(define (get-the-html port)
+  (let lp ((ret '()))
+    (let ((c (read-char port)))
+      (cond
+       ((or (eof-object? c)
+            (and (char=? c sstart)
+                 (memv (peek-char port) (list smiddle scmd))))
+        (unget-char1 c port)
+        (string-append "(display \"" (string-concatenate-reverse ret) "\")"))
+       ((char=? c #\") (lp (cons "\\\"" ret)))
+       ((char=? c #\\) (lp (cons (read-escape port) ret)))
+       (else (lp (cons (string c) ret)))))))
+
+(define (next-token port)
+  (let* ((c (read-char port))
+         (c2 (if (eof-object? c) c (peek-char port))))
     (cond
      ((eof-object? c) '*eoi*)
-     ((or (and (not (char=? last-char #\\)) (char=? c #\")) (char=? c #\'))
-      ;; not an escaped double-quote
-      ;; NOTE: HTML string may contain #\' as string quote, and we'll
-      ;;       handle all code-string in get-the-code, so it's OK to
-      ;;       check #\' here.
-      (lex-ctx-enter-string-set! ctx (not enter-string))
-      (next))
-     ((and (not enter-string) (not code-start) (next-is-code-start? c port ctx))
-      => (lambda (type)
-           (lex-ctx-code-start-set! ctx #f)
-           (return port type (get-the-code port ctx))))
-     ((and (not enter-string) (not cmd-start) (next-is-cmd-start? c port ctx))
-      => (lambda (cmd)
-           (lex-ctx-cmd-start-set! ctx #f)
-           (return port (if (eq? cmd 'include)
-                            'include
-                            'command)
-                   (cons cmd (get-the-code port ctx)))))
+     ((and (char=? c sstart) (eqv? c2 smiddle))
+      (read-char port)
+      (let ((type (cond
+                   ((eqv? (peek-char port) sshow) (read-char port) 'disp-code)
+                   (else 'code))))
+        ;; NOTE: The code may end with a comment.
+        (return port type (string-append (get-the-code port) "\n"))))
+     ((and (char=? c sstart) (eqv? c2 scmd))
+      (read-char port)
+      (let ((cmd (string->symbol (read-delimited " \n\t" port))))
+        (return port (if (eq? cmd 'include) 'include 'command)
+                (cons cmd (get-the-code port)))))
      (else
       (unget-char1 c port)
-      (return port 'html (get-the-html port ctx))))))
+      (return port 'html (get-the-html port))))))
 
 (define (make-tpl-tokenizer port)
   (lambda ()
-    (next-token port (new-ctx))))
+    (next-token port)))
 
 (define* (make-token-checker tokenizer)
   (lambda* (src #:optional (mode 'slim))
@@ -186,7 +144,7 @@
 
 (define (tpl-tokenizer port)
   (let lp ((out '()))
-    (let ((tok (next-token port (new-ctx))))
+    (let ((tok (next-token port)))
       (if (eq? tok '*eoi*)
           (reverse! out)
           (lp (cons tok out))))))
