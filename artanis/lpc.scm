@@ -64,35 +64,52 @@
   (fields
    name
    destroy!
-   meta
+   (mutable meta)
    ref
    set!
    remove!
-   flush!))
+   flush!
+   connect)) ; -> meta, to connect again, #f if there's no connection
 
 (define (backend-impl:destroy!/redis backend)
   (redis-close (lpc-backend-impl-meta backend)))
 
+;; When the connection was lost, connect again and send it once more.
+;; NOTE: Only for commands that may be run twice.
+(define (redis-send* backend command)
+  (define (send) (redis-send (lpc-backend-impl-meta backend) command))
+  (catch #t
+    send
+    (lambda (k . e)
+      (when (eq? k 'redis-error) ; It's an answer of Redis.
+        (apply throw k e))
+      (DEBUG "[Redis] lost the connection, connect again: ~a ~a~%" k e)
+      (false-if-exception (redis-close (lpc-backend-impl-meta backend)))
+      (lpc-backend-impl-meta-set! backend ((lpc-backend-impl-connect backend)))
+      (send))))
+
 (define (backend-impl:ref/redis backend key)
-  (redis-send (lpc-backend-impl-meta backend) (redis-get (list (lpc-prefix key)))))
+  (redis-send* backend (redis-get (list (lpc-prefix key)))))
 
 (define (backend-impl:set!/redis backend key value)
-  (redis-send (lpc-backend-impl-meta backend) (redis-set (list (lpc-prefix key) value))))
+  (redis-send* backend (redis-set (list (lpc-prefix key) value))))
 
 (define (backend-impl:remove!/redis backend key)
-  (redis-send (lpc-backend-impl-meta backend) (redis-del (list (lpc-prefix key)))))
+  (redis-send* backend (redis-del (list (lpc-prefix key)))))
 
 (define (backend-impl:flush!/redis backend)
   (noop))
 
 (define* (new-lpc-backend/redis #:key (host "127.0.0.1") (port 6379))
+  (define (connect) (redis-connect #:host host #:port port))
   (make-lpc-backend-impl 'redis
                          backend-impl:destroy!/redis
-                         (redis-connect #:host host #:port port)
+                         (connect)
                          backend-impl:ref/redis
                          backend-impl:set!/redis
                          backend-impl:remove!/redis
-                         backend-impl:flush!/redis))
+                         backend-impl:flush!/redis
+                         connect))
 
 (define (backend-impl:destroy!/json backend)
   #t)
@@ -123,7 +140,8 @@
                          backend-impl:ref/json
                          backend-impl:set!/json
                          backend-impl:remove!/json
-                         backend-impl:flush!/json))
+                         backend-impl:flush!/json
+                         #f))
 
 (define (lpc-backend-name backend)
   ((lpc-backend-impl-name backend) backend))

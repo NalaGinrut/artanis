@@ -66,12 +66,10 @@
            (sid (get-new-sid))
            (dkk "Hello")
            (dkv "World")
-           (dk "data")
-           (dv '(("Hello" . "World")))
            (s '(("data") ("client" . "127.0.0.1") ("expires" . "Thu, 18 Oct 2018 11:56:45 GMT")))
            (ss (make-session s)))
       (backend:session-store/redis sb sid ss)
-      (backend:session-set/redis sb sid dk dv)
+      (backend:session-set/redis sb sid dkk dkv)
       (equal? dkv (backend:session-ref/redis sb sid dkk))))
 
   (pass-if "session-set-destory"
@@ -84,7 +82,58 @@
            (ss (make-session s)))
       (backend:session-store/redis sb sid ss)
       (backend:session-destroy/redis sb sid)
-      (not (backend:session-restore/redis (maker) sid)))))
+      (not (backend:session-restore/redis (maker) sid))))
+
+  (pass-if "the others stay when one session is destroyed"
+    (let* ((sb ((create-new-session (list 'redis redis-ip 6379))))
+           (a (get-new-sid))
+           (b (get-new-sid))
+           (ss (make-session '(("data" . (("k" . 1)))))))
+      (backend:session-store/redis sb a ss)
+      (backend:session-store/redis sb b ss)
+      (backend:session-destroy/redis sb a)
+      (equal? (list #f 1)
+              (list (backend:session-restore/redis sb a)
+                    (backend:session-ref/redis sb b "k")))))
+
+  (pass-if-equal "no such session" '(#f #f)
+    (let ((sb ((create-new-session (list 'redis redis-ip 6379))))
+          (sid (get-new-sid)))
+      (list (backend:session-ref/redis sb sid "k")
+            (backend:session-set/redis sb sid "k" 1))))
+
+  (pass-if-equal "the connection was lost" '(1 2 #f)
+    (let* ((sb ((create-new-session (list 'redis redis-ip 6379))))
+           (sid (get-new-sid))
+           (lose! (lambda ()
+                    (shutdown ((@ (redis connection) redis-socket)
+                               ((@@ (artanis lpc) lpc-backend-impl-meta)
+                                (session-backend-meta sb)))
+                              2))))
+      (backend:session-store/redis
+       sb sid (make-session '(("data" . (("k" . 1))))))
+      (lose!)
+      (let ((a (backend:session-ref/redis sb sid "k")))
+        (lose!)
+        (backend:session-set/redis sb sid "k" 2)
+        (let ((b (backend:session-ref/redis sb sid "k")))
+          (lose!)
+          (backend:session-destroy/redis sb sid)
+          (list a b (backend:session-restore/redis sb sid)))))))
+
+(with-test-prefix "sessions in memory"
+  (pass-if-equal "set and ref" '(1 3 #f 4)
+    (let ((sb (new-session-backend/simple)))
+      (backend:session-store/simple
+       sb "a" (make-session '(("data" . (("k" . 1) ("l" . 2))))))
+      (backend:session-set/simple sb "a" "l" 3)
+      (backend:session-set/simple sb "a" "m" 4)
+      (map (lambda (k) (backend:session-ref/simple sb "a" k))
+           '("k" "l" "n" "m"))))
+  (pass-if-equal "no such session" '(#f #f)
+    (let ((sb (new-session-backend/simple)))
+      (list (backend:session-ref/simple sb "a" "k")
+            (backend:session-set/simple sb "a" "k" 1)))))
 
 ;; The id of a session is whatever the client sends as a cookie.
 (with-test-prefix "session files"

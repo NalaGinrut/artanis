@@ -68,6 +68,10 @@
 (define (session->alist session)
   (hash-map->list cons session))
 
+;; The data of a session with k set to v, data itself stays as it is.
+(define (data-with data k v)
+  (acons k v (filter (lambda (p) (not (equal? k (car p)))) (or data '()))))
+
 ;; FIXME: maybe optional according to conf?
 (define (session-from-correct-client? session rc)
   (let* ((ip (remote-info (rc-req rc)))
@@ -128,11 +132,9 @@
         (s (object->string (session->alist ss))))
     (backend-impl:set!/redis redis sid s)))
 
+;; NOTE: Don't close the connection here, all sessions are using it.
 (define (backend:session-destroy/redis sb sid)
-  (let ((redis (session-backend-meta sb)))
-    (if (backend:session-restore/redis sb sid)
-        (backend-impl:remove!/redis redis sid))
-    (backend-impl:destroy!/redis redis)))
+  (backend-impl:remove!/redis (session-backend-meta sb) sid))
 
 (define (backend:session-restore/redis sb sid)
   (let* ((redis (session-backend-meta sb))
@@ -143,27 +145,15 @@
     ss))
 
 (define (backend:session-set/redis sb sid k v)
-  (let ((redis (session-backend-meta sb)))
-    (cond
-     ((backend:session-restore/redis sb sid)
-      => (lambda (ss)
-           (hash-set! ss k v)
-           (backend-impl:set!/redis
-            redis
-            sid
-            (object->string (session->alist ss)))))
-     (else
-      (throw 'artanis-err 500 backend:session-restore/redis
-             "Session id (~a) doesn't hit anything!~%" sid)))))
+  (let ((ss (backend:session-restore/redis sb sid)))
+    (and ss
+         (begin
+           (hash-set! ss "data" (data-with (hash-ref ss "data") k v))
+           (backend:session-store/redis sb sid ss)))))
 
 (define (backend:session-ref/redis sb sid k)
-  (let ((redis (session-backend-meta sb)))
-    (cond
-     ((backend:session-restore/redis sb sid)
-      => (lambda (ss) (assoc-ref (hash-ref ss "data") k)))
-     (else
-      (throw 'artanis-err 500 backend:session-ref/redis
-             "Session id (~a) doesn't hit anything!~%" sid)))))
+  (let ((ss (backend:session-restore/redis sb sid)))
+    (and ss (assoc-ref (hash-ref ss "data") k))))
 
 (define* (new-session-backend/redis #:key (host "127.0.0.1") (port 6379))
   (make-session-backend 'redis
@@ -178,7 +168,7 @@
 ;; session.engine = db, for managing sessions with DB support.
 (define (backend:session-init/db sb)
   (DEBUG "Initilizing session backend `~:@(~a~)'...~%" 'db)
-  (let* ((mt (map-table-from-DB (session-backend-meta sb)))
+  (let* ((mt (map-table-from-DB (car (session-backend-meta sb))))
          (defs '((sid varchar 32)
                  (data text)
                  ;; NOTE: expires should be string, NOT datetime!
@@ -193,45 +183,77 @@
     (mt 'create 'Sessions defs #:if-exists? 'ignore #:primary-keys '(sid))
     (DEBUG "Init session DB backend is done!~%")))
 
+;; NOTE: The sessions have a DB connection of their own, meta is (conn). When it
+;;       was lost it goes back into the pool, which replaces it.
+(define (session-query sb sql . params)
+  (let ((cell (session-backend-meta sb)))
+    (define (query!)
+      (when (not (car cell))
+        (set-car! cell (get-conn-from-pool!)))
+      (let ((conn (car cell)))
+        (DB-query conn sql #:params params)
+        (cond
+         ((db-conn-success? conn) conn)
+         (else
+          (set-car! cell #f)
+          (recycle-DB-conn conn)
+          #f))))
+    (or (query!)
+        (query!)
+        (throw 'artanis-err 500 session-query
+               "The session backend failed to query the database"))))
+
+(define (? n)
+  (if (eq? 'postgresql (get-conf '(db dbd)))
+      (format #f "$~a" n)
+      "?"))
+
 (define (backend:session-store/db sb sid ss)
-  (let ((mt (map-table-from-DB (session-backend-meta sb)))
-        (expires (hash-ref ss "expires"))
-        (client (hash-ref ss "client"))
-        (data (object->string (hash-ref ss "data"))))
-    (mt 'set 'Sessions #:sid sid #:expires expires #:client client
-        #:data data)))
+  (session-query sb
+                 (format #f "insert into Sessions (sid,expires,client,data) values (~a,~a,~a,~a);"
+                         (? 1) (? 2) (? 3) (? 4))
+                 sid (hash-ref ss "expires") (hash-ref ss "client")
+                 (object->string (hash-ref ss "data"))))
 
 (define (backend:session-destroy/db sb sid)
-  (let ((mt (map-table-from-DB (session-backend-meta sb))))
-    (mt 'set 'Sessions)))
+  (when (string? sid)
+    (session-query sb (format #f "delete from Sessions where sid=~a;" (? 1))
+                   sid)))
 
 (define (backend:session-restore/db sb sid)
-  (let* ((mt (map-table-from-DB (session-backend-meta sb)))
-         (cnd (where #:sid sid))
-         (valid (mt 'get 'Sessions #:condition cnd #:ret 'top)))
-    (DEBUG "[backend:session-restore/db] ~a~%" valid)
-    (and (not (null? valid)) (apply make-session valid))))
+  (and (string? sid)
+       (match (DB-get-all-rows
+               (session-query sb
+                              (format #f "select expires,client,data from Sessions where sid=~a;"
+                                      (? 1))
+                              sid))
+         ((row . _)
+          (make-session
+           (map (lambda (k)
+                  (let ((v (assoc-ref row k)))
+                    (cons k (if (string=? k "data")
+                                (call-with-input-string v read)
+                                v))))
+                '("expires" "client" "data"))))
+         (_ #f))))
 
 (define (backend:session-set/db sb sid k v)
-  (define-syntax-rule (-> x) (and x (call-with-input-string x read)))
-  (let* ((mt (map-table-from-DB (session-backend-meta sb)))
-         (cnd (where #:sid sid))
-         (data (-> (mt 'ref 'Sessions #:columns '(data) #:condition cnd))))
-    (and data
-         (mt 'set 'Sessions
-             #:data (object->string (assoc-set! data k v))
-             #:condition cnd))))
+  (let ((ss (backend:session-restore/db sb sid)))
+    (and ss
+         (session-query sb
+                        (format #f "update Sessions set data=~a where sid=~a;"
+                                (? 1) (? 2))
+                        (object->string
+                         (data-with (hash-ref ss "data") k v))
+                        sid))))
 
 (define (backend:session-ref/db sb sid k)
-  (define-syntax-rule (-> x) (and x (call-with-input-string x read)))
-  (let* ((mt (map-table-from-DB (session-backend-meta sb)))
-         (cnd (where #:sid sid))
-         (data (-> (mt 'ref 'Sessions #:columns '(data) #:condition cnd))))
-    (and data (assoc-ref data k))))
+  (let ((ss (backend:session-restore/db sb sid)))
+    (and ss (assoc-ref (hash-ref ss "data") k))))
 
 (define (new-session-backend/db)
   (make-session-backend 'db
-                        (get-conn-from-pool!)
+                        (list (get-conn-from-pool!))
                         backend:session-init/db
                         backend:session-store/db
                         backend:session-destroy/db
@@ -255,22 +277,13 @@
 
 ;; FIXME: lock needed?
 (define (backend:session-set/simple sb sid k v)
-  (cond
-   ((backend:session-restore/simple sb sid)
-    => (lambda (ss)
-         (let ((data (assoc-ref ss "data")))
-           (hash-set! ss "data" (assoc-set! data k v)))))
-   (else
-    (throw 'artanis-err 500 backend:session-restore/simple
-           "Session id (~a) doesn't hit anything!~%" sid))))
+  (let ((ss (backend:session-restore/simple sb sid)))
+    (and ss
+         (hash-set! ss "data" (data-with (hash-ref ss "data") k v)))))
 
 (define (backend:session-ref/simple sb sid k)
-  (cond
-   ((backend:session-restore/simple sb sid)
-    => (lambda (ss) (assoc-ref (hash-ref ss "data") k)))
-   (else
-    (throw 'artanis-err 500 backend:session-ref/simple
-           "Session id (~a) doesn't hit anything!~%" sid))))
+  (let ((ss (backend:session-restore/simple sb sid)))
+    (and ss (assoc-ref (hash-ref ss "data") k))))
 
 (define (new-session-backend/simple)
   (make-session-backend 'simple
