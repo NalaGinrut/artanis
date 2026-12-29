@@ -163,7 +163,7 @@
            (when (not (string? ret))
              (throw 'artanis-err 500 get-random-from-dev
                     "BUG: uppercase shouldn't be bytevector here (~a)!" ret))
-           (string-upcase str))
+           (string-upcase ret))
           (else ret)))))))
 
 (define (gen-uuid)
