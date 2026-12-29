@@ -2277,6 +2277,7 @@ src_scheme[:exports code]{#:gid} specifies the GID.
 src_scheme[:exports code]{#:simple-ret?} specifies the mode of return:
 + if #t, there're only two possible return value, 'success for success, 'none for nothing has been done.
 + if #f, and while it's successful, it returns a list to show more details: (success size-list filename-list).
+When a file can't be stored, it throws.
 
 src_scheme[:exports code]{#:mode} chmod files to mode.
 

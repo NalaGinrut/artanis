@@ -292,9 +292,9 @@
           (dumper (make-mfd-dumper (rc-body rc) #:path path #:mode mode
                                    #:uid uid #:gid gid #:path-mode path-mode
                                    #:sync sync)))
-      (catch #t
-        (lambda () (for-each dumper mfds))
-        (lambda e (format (current-error-port) "[WARNING] Failed to dump mfds! ~a~%" e)))
+      ;; NOTE: It throws when a file can't be stored, a client must not be told
+      ;;       that it's there.
+      (handle-upload (lambda () (for-each dumper mfds)))
       (if simple-ret?
           (if need-mfd? mfds 'success)
           (if need-mfd?

@@ -105,18 +105,34 @@
      (string-append
       (part "Content-Disposition: form-data; name=\"t\"" crlf crlf "text")
       (file "猫.txt" "DATA") (file "../b.txt" "MORE") "--B--" crlf)))
-  (define rc
+  (define (form-rc body)
     (make-route-context #f #f #f
                         (build-request
                          (string->uri "http://localhost/") #:method 'POST
-                         #:port (open-bytevector-input-port body)
+                         #:port (open-input-string "")
                          #:headers '((content-type multipart/form-data
                                                    (boundary . "B"))))
-                        "/" #f 'POST #f #f body #f '() '() #f #f #f))
+                        "/" #f 'POST #f #f
+                        (if (string? body) (string->utf8 body) body)
+                        #f '() '() #f #f #f))
+  (define rc (form-rc body))
   (mkdir dir)
   (pass-if-equal "sizes and names" '(success (4 4) ("b.txt" "猫.txt"))
     (store-uploaded-files rc #:path dir #:simple-ret? #f))
   (pass-if-equal "files" '("upload/b.txt" "upload/猫.txt") (files))
+  (pass-if-equal "the page about it"
+      "<p>Upload succeeded! a&lt;b&gt;.txt: 4 bytes!</p>"
+    (let ((rc (form-rc (string-append (file "a<b>.txt" "DATA") "--B--" crlf)))
+          (handler ((@@ (artanis oht) from-post-maker)
+                    `(store #:path ,dir #:uid #f #:gid #f #:simple-ret? #f)
+                    #f #f)))
+      (handler rc 'store)))
+  (pass-if "a file that can't be stored isn't a success"
+    (catch #t
+      (lambda ()
+        (store-uploaded-files rc #:path (string-append dir "/b.txt/no"))
+        #f)
+      (lambda _ #t)))
   ;; What is between the quotes belongs to the name, also ";", "=" and ":".
   (for-each
    (lambda (c)
