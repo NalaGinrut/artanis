@@ -1149,6 +1149,45 @@
     (recycle-DB-conn (rc-conn rc))
     (rc-conn! rc (get-conn-from-pool!))))
 
+;; #f, or (conn . n) for the body of a transaction on conn, with n savepoints.
+(define current-transaction (make-parameter #f))
+
+;; A transaction in a transaction: "begin" would commit the outer
+;; one in MySQL, and does nothing in PostgreSQL, where the "commit" or the
+;; "rollback" of the inner one ended the outer one. So the inner one is a
+;; savepoint: when it fails, only what it did is undone, and nothing is
+;; committed before the outer one is.
+(define (call-with-savepoint conn thunk code)
+  (let* ((n (1+ (cdr (current-transaction))))
+         (name (format #f "artanis_~a" n)))
+    (define (run! sql)
+      (DB-query conn sql)
+      ;; NOTE: The outer transaction will be rolled back.
+      (when (not (db-conn-success? conn))
+        (throw 'artanis-err 500 'with-transaction
+               "Failed to run `~a' in a transaction!" sql)))
+    (define (undo!)
+      (run! (format #f "rollback to savepoint ~a;" name))
+      (run! (format #f "release savepoint ~a;" name)))
+    (run! (format #f "savepoint ~a;" name))
+    (let ((ret (catch #t
+                 (lambda ()
+                   (parameterize ((current-transaction (cons conn n)))
+                     (thunk)))
+                 (lambda e
+                   (undo!)
+                   (artanis-warn "Inner transaction rolled back due to error ~a~%" e)
+                   (apply throw e)))))
+      (cond
+       ((db-conn-success? conn)
+        (run! (format #f "release savepoint ~a;" name))
+        ret)
+       (else
+        (artanis-warn "Inner transaction has error and failed to finish `~a'"
+                      code)
+        (undo!)
+        'transaction-status-failed)))))
+
 ;; NOTE: Users have to get result by themselves.
 ;; NOTE: Due to the forbidden multi statements in some DBD (e.g., MySQL),
 ;;       we have to run each statement one by one.
@@ -1158,78 +1197,84 @@
 ;;
 ;; NOTE: Please notice that some errors will cause recreate DB connection,
 ;;       e.g, the DB server restarted due to certain reason.
-(define-syntax-rule (with-transaction rc/conn body ...)
-  (let ((conn (get-conn-from-rc/conn rc/conn 'with-transaction)))
-    ;; NOTE: A bad conn can only be swapped out for a fresh one when we were
-    ;;       given an rc, since the replacement has to be written back via
-    ;;       rc-conn!. When the caller passed a bare conn, it owns that conn's
-    ;;       lifecycle, so we leave it alone.
-    (define (obsolete-conn!)
-      (when (route-context? rc/conn)
-        (obsolete-current-DB-conn! rc/conn)))
-    (parameterize ((current-dbconn conn))
-      (DB-query conn "start transaction;")
-      (when (not (db-conn-success? conn))
-        (throw 'artanis-transaction-begin-failed))
-      (catch #t
-        (lambda ()
-          (let ((ret (begin body ...)))
-            (cond
-             ((db-conn-success? conn)
-              (DB-query conn "commit;")
-              (cond
-               ((db-conn-success? conn)
-                ret)
-               (else
-                ;; NOTE: `commit' failure happens in various situations,
-                ;;       we return `transaction-status-unknown', and users
-                ;;       should treat it as a whole `body' failure.
-                ;;       Please notice that the `body' may not be idempotent,
-                ;;       you'd better treat unknown outcome as failure for
-                ;;       retry safety.
-                ;;
-                ;; NOTE: The advices:
-                ;; 1. body is idempotent, try it again.
-                ;; 2. body is not idempotent, you must reconcile to confirm.
-                ;;
-                ;; NOTE: We can't throw here, since it will be caught and do
-                ;;       rollback, it's impossible to rollback when it was
-                ;;       committed.
-                (artanis-warn "Transaction commit failed `~a'~%"
-                              (list 'body ...))
-                ;; NOTE: The unknown may imply the DB connection is in a bad
-                ;;       state, so we recycle it and get a new one.
-                (obsolete-conn!)
-                'transaction-status-unknown)))
-             (else
-              ;; NOTE: The body finished without throwing, but the last
-              ;;       statement failed. The transaction must still be
-              ;;       rolled back here: in PostgreSQL a failed statement
-              ;;       leaves the transaction in the aborted state, and a
-              ;;       conn returned to the pool in that state makes every
-              ;;       later query on it fail.
-              (artanis-warn "Transaction has error and failed to finish `~a'"
-                            (list 'body ...))
-              (DB-query conn "rollback;")
-              (when (not (db-conn-success? conn))
-                (obsolete-conn!))
-              'transaction-status-failed))))
-        (lambda e
-          (when (eq? (car e) 'artanis-transaction-begin-failed)
-            (obsolete-conn!)
-            (throw 'artanis-err 500 'with-transaction
-                   "Failed to start transaction! Was DB server restarted?"))
-          (DB-query conn "rollback;")
+(define (call-with-new-transaction rc/conn conn thunk code)
+  ;; NOTE: A bad conn can only be swapped out for a fresh one when we were
+  ;;       given an rc, since the replacement has to be written back via
+  ;;       rc-conn!. When the caller passed a bare conn, it owns that conn's
+  ;;       lifecycle, so we leave it alone.
+  (define (obsolete-conn!)
+    (when (route-context? rc/conn)
+      (obsolete-current-DB-conn! rc/conn)))
+  (parameterize ((current-dbconn conn))
+    ;; NOTE: SQLite doesn't know "start transaction".
+    (DB-query conn "begin;")
+    (when (not (db-conn-success? conn))
+      (obsolete-conn!)
+      (throw 'artanis-err 500 'with-transaction
+             "Failed to start transaction! Was DB server restarted?"))
+    (catch #t
+      (lambda ()
+        (let ((ret (parameterize ((current-transaction (cons conn 0)))
+                     (thunk))))
           (cond
            ((db-conn-success? conn)
-            (artanis-warn "Transaction rolled back due to error ~a~%" e)
-            (apply throw e))
+            (DB-query conn "commit;")
+            (cond
+             ((db-conn-success? conn)
+              ret)
+             (else
+              ;; NOTE: `commit' failure happens in various situations,
+              ;;       we return `transaction-status-unknown', and users
+              ;;       should treat it as a whole `body' failure.
+              ;;       Please notice that the `body' may not be idempotent,
+              ;;       you'd better treat unknown outcome as failure for
+              ;;       retry safety.
+              ;;
+              ;; NOTE: The advices:
+              ;; 1. body is idempotent, try it again.
+              ;; 2. body is not idempotent, you must reconcile to confirm.
+              ;;
+              ;; NOTE: We can't throw here, since it will be caught and do
+              ;;       rollback, it's impossible to rollback when it was
+              ;;       committed.
+              (artanis-warn "Transaction commit failed `~a'~%"
+                            code)
+              ;; NOTE: The unknown may imply the DB connection is in a bad
+              ;;       state, so we recycle it and get a new one.
+              (obsolete-conn!)
+              'transaction-status-unknown)))
            (else
-            (artanis-warn
-             "Transaction rollback, this DB connection will be reopened!")
-            ;; NOTE: If the rollback failed, the connection is untrusted.
-            ;;       Recycle it (the pool resets it, or replaces it when the
-            ;;       reset fails) and put a new conn in the rc for any later
-            ;;       use.
-            (obsolete-conn!)
-            'transaction-rolled-back-failed)))))))
+            ;; NOTE: The body finished without throwing, but the last
+            ;;       statement failed. The transaction must still be
+            ;;       rolled back here: in PostgreSQL a failed statement
+            ;;       leaves the transaction in the aborted state, and a
+            ;;       conn returned to the pool in that state makes every
+            ;;       later query on it fail.
+            (artanis-warn "Transaction has error and failed to finish `~a'"
+                          code)
+            (DB-query conn "rollback;")
+            (when (not (db-conn-success? conn))
+              (obsolete-conn!))
+            'transaction-status-failed))))
+      (lambda e
+        (DB-query conn "rollback;")
+        (cond
+         ((db-conn-success? conn)
+          (artanis-warn "Transaction rolled back due to error ~a~%" e)
+          (apply throw e))
+         (else
+          (artanis-warn
+           "Transaction rollback, this DB connection will be reopened!")
+          ;; NOTE: If the rollback failed, the connection is untrusted.
+          ;;       Recycle it (the pool resets it, or replaces it when the
+          ;;       reset fails) and put a new conn in the rc for any later
+          ;;       use.
+          (obsolete-conn!)
+          'transaction-rolled-back-failed))))))
+
+(define-syntax-rule (with-transaction rc/conn body ...)
+  (let ((conn (get-conn-from-rc/conn rc/conn 'with-transaction))
+        (thunk (lambda () body ...)))
+    (if (and=> (current-transaction) (lambda (t) (eq? conn (car t))))
+        (call-with-savepoint conn thunk '(body ...))
+        (call-with-new-transaction rc/conn conn thunk '(body ...)))))

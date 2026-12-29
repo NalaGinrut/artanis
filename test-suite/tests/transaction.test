@@ -1,0 +1,124 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Transactions ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+;; A driver without a database: a connection is a vector #(id alive?).
+;; A driver without a database: it keeps the statements, and "fail" fails.
+(define-module (dbi dbi)
+  #:export (dbi-open dbi-query dbi-params-query dbi-get_status dbi-close
+            dbi-get_row dbi-affected-rows dbi-conn-reset
+            log refused))
+(define log '())
+(define refused '("fail"))
+(define ok? #t)
+(define (dbi-open . _) 'raw)
+(define (dbi-close raw) #t)
+(define (dbi-get_status raw) (if ok? '(0 . "ok") '(1 . "failed")))
+(define (dbi-query raw sql)
+  (set! log (cons sql log))
+  (set! ok? (not (member sql refused))))
+(define (dbi-params-query raw sql params) (dbi-query raw sql))
+(define (dbi-get_row raw) #f)
+(define (dbi-affected-rows raw) 0)
+(define (dbi-conn-reset raw) (set! ok? #t))
+
+(define-module (test transaction)
+  #:use-module (artanis db)
+  #:use-module (artanis env)
+  #:use-module (artanis fprm)
+  #:use-module (artanis config)
+  #:use-module (artanis utils)
+  #:use-module (test-suite lib))
+
+(conf-set! 'database '(postgresql "u" "p" "db" (tcp "127.0.0.1:5432")))
+(conf-set! '(db dbd) 'postgresql)
+(conf-set! '(db poolsize) 1)
+
+(define-syntax-rule (quiet body ...)
+  (parameterize ((current-output-port (%make-void-port "w"))
+                 (current-error-port (%make-void-port "w")))
+    body ...))
+(quiet (init-DB))
+(define conn (get-conn-from-pool!))
+
+(define (set-dbi! k v) (module-set! (resolve-module '(dbi dbi)) k v))
+;; What body returns or throws, and the statements that it sent.
+(define-syntax-rule (run body ...)
+  (begin
+    (set-dbi! 'log '())
+    (let ((ret (quiet (catch #t (lambda () body ...) (lambda e (car e))))))
+      (cons ret (reverse (@@ (dbi dbi) log))))))
+(define (q sql) (DB-query conn sql))
+
+(with-test-prefix "a transaction"
+  (pass-if-equal "commit" '(1 "begin;" "a" "commit;")
+    (run (with-transaction conn (q "a") 1)))
+  (pass-if-equal "an error" '(oh "begin;" "a" "rollback;")
+    (run (with-transaction conn (q "a") (throw 'oh))))
+  (pass-if-equal "a statement failed"
+      '(transaction-status-failed "begin;" "fail" "rollback;")
+    (run (with-transaction conn (q "fail")))))
+
+(with-test-prefix "a transaction in a transaction"
+  (pass-if-equal "both are good"
+      '(2 "begin;" "a" "savepoint artanis_1;" "b"
+          "release savepoint artanis_1;" "c" "commit;")
+    (run (with-transaction conn
+           (q "a") (with-transaction conn (q "b")) (q "c") 2)))
+  (pass-if-equal "an error in the inner one, which the outer one catches"
+      '(3 "begin;" "a" "savepoint artanis_1;" "b"
+          "rollback to savepoint artanis_1;" "release savepoint artanis_1;"
+          "c" "commit;")
+    (run (with-transaction conn
+           (q "a")
+           (catch 'oh
+             (lambda () (with-transaction conn (q "b") (throw 'oh)))
+             (const #f))
+           (q "c") 3)))
+  (pass-if-equal "an error in the outer one, after the inner one"
+      '(oh "begin;" "savepoint artanis_1;" "b"
+           "release savepoint artanis_1;" "rollback;")
+    (run (with-transaction conn
+           (with-transaction conn (q "b")) (throw 'oh))))
+  (pass-if-equal "a statement failed in the inner one"
+      '((transaction-status-failed)
+        "begin;" "savepoint artanis_1;" "fail"
+        "rollback to savepoint artanis_1;" "release savepoint artanis_1;"
+        "commit;")
+    (run (with-transaction conn
+           (list (with-transaction conn (q "fail"))))))
+  (pass-if-equal "one after another, and three deep"
+      '(4 "begin;"
+          "savepoint artanis_1;" "savepoint artanis_2;"
+          "release savepoint artanis_2;" "release savepoint artanis_1;"
+          "savepoint artanis_1;" "release savepoint artanis_1;" "commit;")
+    (run (with-transaction conn
+           (with-transaction conn (with-transaction conn 1))
+           (with-transaction conn 1)
+           4)))
+  (pass-if-equal "the inner one can't be undone"
+      '(artanis-err "begin;" "savepoint artanis_1;"
+                    "rollback to savepoint artanis_1;" "rollback;")
+    (begin
+      (set-dbi! 'refused '("rollback to savepoint artanis_1;"))
+      (let ((ret (run (with-transaction conn
+                        (with-transaction conn (throw 'oh))))))
+        (set-dbi! 'refused '("fail"))
+        ret)))
+  (pass-if-equal "the next one is a transaction again"
+      '(5 "begin;" "commit;")
+    (run (with-transaction conn 5))))

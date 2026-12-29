@@ -1912,6 +1912,9 @@ src_scheme[:exports code]{with-transaction} runs its body in a transaction and r
 It returns the value of the body. If the commit itself fails, the fate of the body is unknown and it returns
 src_scheme[:exports code]{'transaction-status-unknown}; if the body finished but a statement failed, it rolls back and
 returns src_scheme[:exports code]{'transaction-status-failed}.
+
+A transaction in the body of another one is a savepoint of it: if the inner one fails then only its own statements are
+undone, and nothing is committed before the outer one is.
 ** FPRM (experimental)
 FPRM stands for Functional Programming Relational Mapping. It's a new word I invented. But it's not new concept. FP here indicates *stateless*.
 
