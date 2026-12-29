@@ -81,7 +81,7 @@
 (put "pub/猫 1+.txt" "cat")
 
 ;; What a GET of path answers: the body, or the status when it's not 200.
-(define (fetch path)
+(define* (fetch path #:optional (get-result (lambda (res body) (utf8->string body))))
   (let ((req (build-request (build-uri 'http #:host "localhost" #:path path)
                             #:headers '((host . ("localhost" . #f)))
                             #:port (open-input-string ""))))
@@ -92,7 +92,7 @@
           (lambda () ((@@ (artanis page) work-with-request) req #f))
         (lambda (res body . _)
           (if (= 200 (response-code res))
-              (utf8->string body)
+              (get-result res body)
               (response-code res)))))))
 
 (with-test-prefix "static files"
@@ -120,6 +120,31 @@
      ("/%2e%2e%2fbeside.txt" . 404)
      ("/a.txt%00.txt" . 404)
      ("/%ff.txt" . 404))))
+
+(define (response-header res key)
+  (assoc-ref (response-headers res) key))
+
+;; Nginx sends the file: it decodes the path that we give it below its location
+;; /internal/, and keeps our type.
+(with-test-prefix "static files by Nginx"
+  (conf-set! '(server nginx) #t)
+  (for-each
+   (lambda (c)
+     (pass-if-equal (car c) (cdr c)
+       (fetch (car c) (lambda (res body)
+                        (list (response-header res 'x-accel-redirect)
+                              (car (response-content-type res))
+                              (utf8->string body))))))
+   '(("/a.json" "/internal/a.json" application/json "")
+     ("/css/b.json" "/internal/css/b.json" application/json "")
+     ("/a%20b.json" "/internal/a%20b.json" application/json "")
+     ("/%E7%8C%AB%201.json" "/internal/%E7%8C%AB%201.json" application/json "")
+     ("/a%2541.json" "/internal/a%2541.json" application/json "")
+     ("/a.txt%3f.json" "/internal/a.txt%3F.json" application/json "")
+     ("/a.txt" "/internal/a.txt" text/plain "")
+     ("/readme" "/internal/README" application/octet-stream "")
+     ("/%2e%2e/beside.json" . 404)))
+  (conf-set! '(server nginx) #f))
 
 (for-each (lambda (f) (delete-file (string-append top "/" f)))
           '("beside.json" "beside.txt" "pub/a.json" "pub/css/b.json"

@@ -499,6 +499,18 @@
                          #:request-status 'downloading))
          (else (response-emit body #:status status))))))
 
+  ;; The name of the file for Nginx, its location /internal/ is the directory
+  ;; pub: for a file below pub it's the path from there, otherwise the last
+  ;; part of the name. Nginx decodes it, and takes what comes after "?" as a
+  ;; query string, so it must be encoded.
+  (define (name-for-nginx)
+    (let ((pub (static-filename "")))
+      (encode-and-join-uri-path
+       (if (string-prefix? pub filename)
+           (filter (lambda (step) (not (string-null? step)))
+                   (string-split (substring filename (string-length pub)) #\/))
+           (list (basename filename))))))
+
   (define (send-with-nginx)
     ;; NOTE: We let nginx to check the file existence.
     (response-emit
@@ -507,10 +519,9 @@
      #:headers `((x-accel-redirect . ,(format #f "/~a/~a"
                                               (or (getenv "NGINX_INTERNAL_DIR")
                                                   "internal")
-                                              (basename filename)))
-                 (content-deposition . ,(format #f
-                                                "attachment; filename=~s"
-                                                (basename filename)))
+                                              (name-for-nginx)))
+                 ;; Nginx keeps the type that we give.
+                 (content-type . ,(list (guess-mime filename)))
                  ,@headers)))
 
   ;; Start from here
