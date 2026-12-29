@@ -1,0 +1,96 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Static files ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+(define-module (test static)
+  #:use-module (artanis artanis)
+  #:use-module (artanis utils)
+  #:use-module (artanis env)
+  #:use-module (artanis config)
+  #:use-module (web uri)
+  #:use-module (web request)
+  #:use-module (web response)
+  #:use-module (rnrs bytevectors)
+  #:use-module (test-suite lib))
+
+(setlocale LC_ALL "C.UTF-8")
+
+(with-test-prefix "static-path-safe?"
+
+  (for-each
+   (lambda (path)
+     (pass-if (format #f "safe: ~s" path) (static-path-safe? path)))
+   '("/a.js" "/css/a.css" "/a b.png" "/猫.png" "/a..b.js" "/..a.js" "/a../b.js"
+     "/.well-known/a.json" "/.../a.js" "/a//b.js"))
+
+  (for-each
+   (lambda (path)
+     (pass-if (format #f "refused: ~s" path) (not (static-path-safe? path))))
+   (list "/../a.js" "/css/../a.js" "/.." "../a.js" "/./a.js" "a/../../b.js"
+         (string #\/ #\a #\nul #\. #\j #\s) "/a\r\nb.js")))
+
+;; An application directory with a file in pub, and one beside pub.
+(define top (string-append (tmpnam) "-static-test"))
+(define (put file str)
+  (call-with-output-file (string-append top "/" file)
+    (lambda (port) (display str port))))
+(for-each (lambda (d) (mkdir (string-append top d))) '("" "/pub" "/pub/css"))
+(put "beside.json" "beside")
+(put "pub/a.json" "root")
+(put "pub/css/b.json" "below")
+(put "pub/a..c.json" "dots")
+(put "pub/猫 1.json" "cat")
+
+(conf-set! '(server syspage path) "pages")
+(get "^/.+\\.json$" static-page-emitter)
+(get "^/.+\\.txt$" #:cache '(static) (lambda (rc) (:cache rc)))
+(put "beside.txt" "beside")
+(put "pub/a.txt" "root")
+
+;; What a GET of path answers: the body, or the status when it's not 200.
+(define (fetch path)
+  (let ((req (build-request (build-uri 'http #:host "localhost" #:path path)
+                            #:headers '((host . ("localhost" . #f)))
+                            #:port (open-input-string ""))))
+    (parameterize ((%current-toplevel top)
+                   (current-output-port (%make-void-port "w"))
+                   (current-error-port (%make-void-port "w")))
+      (call-with-values
+          (lambda () ((@@ (artanis page) work-with-request) req #f))
+        (lambda (res body . _)
+          (if (= 200 (response-code res))
+              (utf8->string body)
+              (response-code res)))))))
+
+(with-test-prefix "static files"
+  (for-each
+   (lambda (c)
+     (pass-if-equal (car c) (cdr c) (fetch (car c))))
+   '(("/a.json" . "root")
+     ("/css/b.json" . "below")
+     ("/a..c.json" . "dots")
+     ("/%E7%8C%AB%201.json" . "cat")
+     ("/none.json" . 404)
+     ("/../beside.json" . 404)
+     ("/%2e%2e/beside.json" . 404)
+     ("/%ff.json" . 404)
+     ("/a.txt" . "root")
+     ("/../beside.txt" . 404))))
+
+(for-each (lambda (f) (delete-file (string-append top "/" f)))
+          '("beside.json" "beside.txt" "pub/a.json" "pub/css/b.json"
+            "pub/a..c.json" "pub/猫 1.json" "pub/a.txt"))
+(for-each (lambda (d) (rmdir (string-append top d))) '("/pub/css" "/pub" ""))

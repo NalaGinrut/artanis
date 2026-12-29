@@ -107,7 +107,7 @@
             out-of-system-resources? allow-long-live-connection?
             free-JS-announcement gen-cache-file current-route-cache
             gnu-locale->http-lang-tag http-lang-tag->gnu-locale
-            sxml-query sxml-replace!)
+            sxml-query sxml-replace! static-path-safe?)
   #:re-export (the-environment
                utf8->string
                bytevector?
@@ -321,6 +321,18 @@
      (else
       (let ((e (list cur result (cadr rest))))
         (lp (cddr rest) e #f))))))
+
+;; Does path, taken as it is, name something below the directory it's appended
+;; to? It must have no "." or ".." step, and no control character: a name with
+;; NUL is cut there when it's opened, and a line break would end a header.
+;; NOTE: Check the very string that will be opened. If it's to be decoded, then
+;;       decode it before the check, never after.
+;; NOTE: A symbolic link below the directory is followed, as Nginx does. Only
+;;       the owner of the site can put it there.
+(define (static-path-safe? path)
+  (and (not (string-any char-set:iso-control path))
+       (not (any (lambda (step) (member step '("." "..")))
+                 (string-split path #\/)))))
 
 (define-syntax-rule (static-filename path)
   (if (current-toplevel)

@@ -180,9 +180,11 @@
    (match pattern
      (('static maxage ...)
       (lambda* (rc body #:key pre-headers status mtime request-status)
-        (let ((filename (static-filename (rc-path rc))))
-          (try-to-cache-static-file rc (static-filename (rc-path rc))
-                                    (try-public rc) (->maxage maxage)))))
+        (when (not (static-path-safe? (rc-path rc)))
+          (throw 'artanis-err 404 cache-maker
+                 "Invalid path of a static file ~s" (rc-path rc)))
+        (try-to-cache-static-file rc (static-filename (rc-path rc))
+                                  (try-public rc) (->maxage maxage))))
      (((? string? file) maxage ...)
       (lambda* (rc body #:key pre-headers status mtime request-status)
         (try-to-cache-static-file rc file (try-public rc) (->maxage maxage))))
