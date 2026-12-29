@@ -70,3 +70,13 @@
   (tpl "a regular expression" "/\\d+\\.\\s\\/\\x4/" "/\\d+\\.\\s\\/\\x4/")
   (tpl "before a quote" "\"a\\\"b\" X" "\"a\\\"b\" <%= x %>")
   (tpl "at the end" "a\\" "a\\"))
+
+(with-test-prefix "SXML"
+  (define tree
+    '(div (@ (id "a&b")) "1<2" (p "3<4" (b "&")) (*TOP* (i "<")) 5 1.5))
+  (pass-if-equal "as it is"
+      "<div id=\"a&amp;b\">1<2<p>3<4<b>&</b></p><i><</i>51.5</div>"
+    (sxml->xml-string tree))
+  (pass-if-equal "escaped, at every depth"
+      "<div id=\"a&amp;b\">1&lt;2<p>3&lt;4<b>&amp;</b></p><i>&lt;</i>51.5</div>"
+    (sxml->xml-string tree #:escape? #t)))

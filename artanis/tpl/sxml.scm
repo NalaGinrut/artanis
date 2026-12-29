@@ -78,7 +78,7 @@
   (attribute-value->xml value port)
   (display #\" port))
 
-(define (element->xml tag attrs body port)
+(define (element->xml tag attrs body port escape?)
   (check-name tag)
   (display #\< port)
   (display tag port)
@@ -99,7 +99,7 @@
         (let lp ((body body))
           (cond
            ((pair? body)
-            (sxml->xml (car body) port)
+            (sxml->xml (car body) port escape?)
             (lp (cdr body)))
            ((null? body)
             (display "</" port)
@@ -148,9 +148,10 @@ present."
                     (attrs (and (pair? elems) (pair? (car elems))
                                 (eq? '@ (caar elems))
                                 (cdar elems))))
-               (element->xml tag attrs (if attrs (cdr elems) elems) port)))))
+               (element->xml tag attrs (if attrs (cdr elems) elems) port
+                             escape?)))))
         ;; A nodelist.
-        (for-each (lambda (x) (sxml->xml x port)) tree)))
+        (for-each (lambda (x) (sxml->xml x port escape?)) tree)))
    ((string? tree)
     (if escape? (string->escaped-xml tree port) (display tree port)))
    ((null? tree) *unspecified*)
@@ -158,11 +159,8 @@ present."
    ((eqv? tree #t) *unspecified*)
    ((procedure? tree)
     (with-output-to-port port tree))
-   (else
-    (when escape?
-      (string->escaped-xml
-       (call-with-output-string (lambda (port) (display tree port)))
-       port)))))
+   (else ; a number, a symbol, etc.
+    (sxml->xml (object->string tree display) port escape?))))
 
 (define (sxml->string sxml)
   "Detag an sxml tree @var{sxml} into a string. Does not perform any
