@@ -17,6 +17,8 @@
 
 (define-module (test cookie)
   #:use-module (artanis utils)
+  #:use-module (web request)
+  #:use-module (web uri)
   #:use-module (test-suite lib))
 
 ;; export all things, since we need to test inner cookie
@@ -62,3 +64,24 @@
     (let ((s "a=1; b=2; c=3; Expires=1; Domain=2; Path=3; Secure; HttpOnly")
           (c (make-cookie '((a . 1) (b . 2) (c . 3)) 1 2 3 #t #t)))
       (checkout s c))))
+
+(with-test-prefix "cookies of a request"
+  (define (parse str)
+    (let ((ckl (request-cookies
+                (build-request (string->uri "http://localhost/")
+                               #:headers `((host . ("localhost" . #f))
+                                           (cookie . ,str))))))
+      (map (lambda (k) (get-value-from-cookie-name ckl k)) '("a" "sid"))))
+  (for-each
+   (lambda (c) (pass-if-equal (format #f "~s" (car c)) (cdr c) (parse (car c))))
+   '(("sid=x" #f "x")
+     ("a=1; sid=x" "1" "x")
+     ("a=1;sid=x" "1" "x")
+     ("a=; sid=x" "" "x")
+     ("a=b=c==; sid=x" "b=c==" "x")
+     ("flag; sid=x; a=1" "1" "x")
+     ("; a=1; ; sid=x;" "1" "x")
+     ("Path=/p; a=1; sid=x" "1" "x")
+     ("Secure; a=1" "1" #f)
+     ("a" #f #f)
+     ("" #f #f))))

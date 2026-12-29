@@ -158,10 +158,23 @@
               p))
         '() header))
 
+;; The cookies that the client sends: "a=1; b=2" -> (("b" "2") ("a" "1")).
+;; The value is what comes after the first "=", it may have more of them. A
+;; part without "=" isn't a cookie, the other ones still count. There are no
+;; attributes here: a cookie may be named "Path" (RFC 6265 4.2).
+(define (cookie-pairs str)
+  (fold (lambda (part ret)
+          (let ((i (string-index part #\=)))
+            (if i
+                (cons (list (string-trim-both (substring part 0 i))
+                            (string-trim-both (substring part (1+ i))))
+                      ret)
+                ret)))
+        '() (string-split str #\;)))
+
 (define (request-cookies req)
-  (let ((cookies-str (header->cookies (request-headers req))))
-    ;;(format #t "cookies-str: ~a~%" cookies-str)
-    (map header-string->cookie cookies-str)))
+  (map (lambda (str) (make-cookie (cookie-pairs str) #f #f #f #f #f))
+       (header->cookies (request-headers req))))
 
 (define (cookie-has-key? ckl key)
   (any (lambda (x) (and (cookie-ref x key) x)) ckl))
