@@ -19,6 +19,7 @@
   #:use-module (artanis utils)
   #:use-module (artanis ssql)
   #:use-module (artanis config)
+  #:use-module (srfi srfi-45)
   #:use-module (test-suite lib))
 
 (define-syntax-rule (params-query-equal? a s p)
@@ -171,6 +172,39 @@
     (string=? (where #:id '(1 2 3 4 5))
               " where id=1 or id=2 or id=3 or id=4 or id=5"))
 
+  ;; AND binds stronger than OR, so what has OR in it needs parentheses when
+  ;; it's put beside another condition.
+  (pass-if-equal "a group of alternatives after another condition"
+      " where owner=7 and (id=1 or id=2)"
+    (where #:owner 7 #:id '(1 2)))
+  (pass-if-equal "a condition after a group of alternatives isn't lost"
+      " where (id=1 or id=2) and owner=7"
+    (where #:id '(1 2) #:owner 7))
+  (pass-if-equal "a condition after a string isn't lost"
+      " where id in (1,2) and owner=7"
+    (where (/in #:id '(1 2)) #:owner 7))
+  (pass-if-equal "/or beside another condition"
+      " where owner=7 and (c=3 or d=4)"
+    (where #:owner 7 (/or #:c 3 #:d 4)))
+  (pass-if-equal "/or first" " where (c=3 or d=4) and owner=7"
+    (where (/or #:c 3 #:d 4) #:owner 7))
+  (pass-if-equal "/or in /and" "a=1 and (c=3 or d=4)"
+    (/and #:a 1 (/or #:c 3 #:d 4)))
+  (pass-if-equal "a string with OR" " where owner=7 and (a=1 or b=2)"
+    (where #:owner 7 "a=1 or b=2"))
+  (pass-if-equal "two strings" " where a=1 and b=2" (where "a=1" "b=2"))
+  (pass-if-equal "a string template, and a condition which isn't for it"
+      " where age<30 and owner=7"
+    (where "age<${n}" #:n 30 #:owner 7))
+  (pass-if-equal "an empty list is refused" 500
+    (catch 'artanis-err
+      (lambda () (where #:id '()))
+      (lambda (k status . _) status)))
+  (pass-if-equal "a missing value of a template is refused" 500
+    (catch 'artanis-err
+      (lambda () (where "age<${n}" #:owner 7))
+      (lambda (k status . _) status)))
+
   ;; /in clause test - note: where returns " where ..." not just "..."
   (pass-if "/in in SELECT"
     (string=? (->sql select * from 'Persons (where (/in #:id '(1 2 3))))
@@ -283,6 +317,25 @@
               (where #:id (sql-int 1)))
        "update users set name=$1::TEXT,age=$2::INT where id=$3::INT;"
        '("Charlie" 35 1)))
+
+    (pass-if-equal "the values are bound in the order of their placeholders"
+        '("select * from t where owner=$1 and (id=$2 or id=$3) and a=$4;" (7 1 2 5))
+      (call-with-values
+          (lambda () (->sql select * from 't (where #:owner 7 #:id '(1 2) #:a 5)))
+        list))
+
+    (pass-if-equal "#:foreach after a condition with OR"
+        "select * from t  where (id=$1 or id=$2) and  city in ($3,$4) ;"
+      (((@@ (artanis fprm) make-table-getter) #f)
+       't #:dump #t #:condition (delay (where #:id '(1 2)))
+       #:foreach '(city ("a" "b"))))
+
+    (pass-if-equal "the values of a string template are bound"
+        '("select * from t where name=$1 and owner=$2;" ("x' or 'a'='a" 7))
+      (call-with-values
+          (lambda () (->sql select * from 't (where "name=${name}" #:owner 7
+                                                    #:name "x' or 'a'='a")))
+        list))
 
     (pass-if "/in clause with typed parameters"
       (params-query-equal?

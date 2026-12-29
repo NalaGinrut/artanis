@@ -1851,6 +1851,8 @@ and src_scheme[:exports code]{<>} are recognized. A list value is a group of alt
 src_scheme[:exports code]{/or} and src_scheme[:exports code]{/and} group conditions, src_scheme[:exports code]{/in} is an
 src_scheme[:exports code]{IN} list, src_scheme[:exports code]{/exists} wraps a subquery, src_scheme[:exports code]{/literal}
 inserts a string without binding it, and src_scheme[:exports code]{/id} references an identifier (a column, never a value).
+Conditions beside each other are joined with src_scheme[:exports code]{and}; a part which has src_scheme[:exports code]{or} in it is put into
+parentheses then.
 #+begin_src scheme
 (->sql select * from 'Persons (where #:age>= 18 #:city<> "Tokyo"))
 (->sql select * from 'Persons (where (/in #:id '(1 2 3))))

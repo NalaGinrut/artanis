@@ -733,6 +733,11 @@
                  (cdr f)))
               functions)
     `(,@columns ,@(map (lambda (f) (format #f "~a(~{~a~^,~})" (car f) (cdr f))) functions)))
+  (define (->operand cnd)
+    (if (string-prefix? " where " cnd)
+        (string-append " where " (with-parentheses-for-and
+                                  (string-drop cnd (string-length " where "))))
+        cnd))
   (define (->foreach-clause cnd foreach)
     (match foreach
       (() cnd)
@@ -744,7 +749,7 @@
        (verify-identifier make-table-getter #:foreach column)
        (let* ((prefix (if (string-null? cnd)
                           " where "
-                          (string-append cnd " and ")))
+                          (string-append (->operand cnd) " and ")))
               (placeholders (map add-param! vals)))
          (format #f "~a ~a in (~{~a~^,~}) " prefix column placeholders)))
       (_ (throw 'artanis-err 500 make-table-getter

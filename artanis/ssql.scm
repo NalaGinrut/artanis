@@ -26,7 +26,7 @@
   #:use-module (ice-9 receive)
   #:use-module (ice-9 format)
   #:use-module ((rnrs) #:select (define-record-type))
-  #:use-module ((srfi srfi-1) #:select (map-in-order filter-map lset-difference))
+  #:use-module ((srfi srfi-1) #:select (map-in-order filter-map lset-difference remove))
   #:export (->sql
             where
             having
@@ -36,6 +36,7 @@
             /exists
             /literal
             /id
+            with-parentheses-for-and
             letq
             use-params?
             current-param-index
@@ -521,6 +522,16 @@
   (parameterize ((get-prefix " having "))
     (apply gen-cond conds)))
 
+;; "${name}", or "$$" for "$"
+(define *cond-template-re*
+  (sre->irregex '(or "$$" (: "${" (=> var (+ (~ #\}))) "}"))))
+;; AND binds stronger than OR, so a condition with OR in it needs parentheses
+;; when it's put beside another one with AND.
+(define *or-re* (string->irregex "\\bor\\b" 'case-insensitive))
+(define (with-parentheses-for-and str)
+  (if (irregex-search *or-re* str)
+      (string-append "(" str ")")
+      str))
 (define *key/pred-re* (string->sre "([^<>=]+)(<|>|<=|>=|<>)"))
 (define (gen-cond . conds)
   (define (->or/and kp)
@@ -556,35 +567,93 @@
                (format #f " ~a ~{~a~^, ~} " k (->quote v))
                (format #f " ~a~a " k (->quote v)))))
         (else (format #f "~a~a" key (->quote v))))))
+  ;; string template: the text with ${name} replaced by the values in PAIRS
+  ;; e.g: (where "name = ${name}" #:name "nala") ==> " where name = $1"
+  (define (fill-template tpl pairs)
+    (define (->value m)
+      (cond
+       ((not (irregex-match-substring m 'var)) "$")
+       ((assq (string->keyword (irregex-match-substring m 'var)) pairs)
+        => (lambda (p) (->string (->quote (cdr p)))))
+       (else (throw 'artanis-err 500 gen-cond
+                    (format #f "[SQL]~a: no value for ~a in `~a'" (get-prefix)
+                            (irregex-match-substring m 0) tpl)))))
+    (string-concatenate-reverse
+     (irregex-fold
+      *cond-template-re*
+      (lambda (idx m ret)
+        (cons* (->value m)
+               (substring tpl idx (irregex-match-start-index m 0))
+               ret))
+      '()
+      tpl
+      (lambda (idx ret) (cons (substring tpl idx) ret)))))
+  ;; Take the values for the template TPL out of the keyword arguments right
+  ;; after it. Returns them, and the arguments which are still conditions.
+  (define (take-template-args tpl rest)
+    (define names
+      (irregex-fold *cond-template-re*
+                    (lambda (_ m ret)
+                      (cond
+                       ((irregex-match-substring m 'var)
+                        => (lambda (v) (cons (string->keyword v) ret)))
+                       (else ret)))
+                    '() tpl))
+    (let lp ((next rest) (pairs '()) (others '()))
+      (match next
+        (((? keyword? k) v . more)
+         (if (memq k names)
+             (lp more (cons (cons k v) pairs) others)
+             (lp more pairs (cons* v k others))))
+        (else (values pairs (append (reverse others) next))))))
+  ;; The conditions as a list of strings, in order: the parameters are
+  ;; numbered as they're met.
+  (define (->parts conds)
+    (match conds
+      (() '())
+      (((? string? str) . rest)
+       (if (string-contains str "${")
+           (call-with-values (lambda () (take-template-args str rest))
+             (lambda (pairs rest)
+               (let ((part (fill-template str pairs)))
+                 (cons part (->parts rest)))))
+           (cons str (->parts rest))))
+      ;; group mode:
+      ;; (where #:name '("John" "Tom" "Jim")) ==> name="John" or name="Tom" or name="Jim"
+      (((? keyword? key) () . rest)
+       (throw 'artanis-err 500 gen-cond
+              (format #f "[SQL]~a: empty list for ~a" (get-prefix) key)))
+      (((? keyword? key) (vals ...) . rest)
+       (let* ((kp (->key/pred key))
+              (part (string-join
+                     (map-in-order (lambda (v) (format #f "~a~a" kp (->quote v)))
+                                   vals)
+                     (->or/and kp))))
+         (cons part (->parts rest))))
+      (((? keyword? key) val . rest)
+       (let ((part (get-the-conds-str (->key/pred key) val)))
+         (cons part (->parts rest))))
+      (else (throw 'artanis-err 500 gen-cond
+                   (format #f "[SQL]~a: invalid condition pattern `~a'"
+                           (get-prefix) conds)))))
+  (define (->operand part)
+    (if (string=? (get-and/or) " and ")
+        (with-parentheses-for-and part)
+        part))
+  ;; AND mode:
+  ;; (where #:name "John" #:age 15 #:email "john@artanis.com")
+  ;; ==> name="John" and age=15 and email="john@artanis.com"
   (match conds
     (() "")
-    (((? string? c1) (? string? c2) . rest)
-     (string-concatenate (list c1 (get-and/or) c2 (apply gen-cond rest))))
-    ;; If the only arg is string, return it directly
-    (((? string? c)) (string-concatenate (list (get-prefix) c)))
-    ;; string template mode
-    ;; e.g: (where "name = ${name}" #:name nala) ==> "name = \"nala\""
-    (((? string? stpl) (? keyword? k) . vals)
-     (apply (make-db-string-template (string-concatenate (list (get-prefix) stpl))) (cons k vals)))
-    ;; AND mode:
-    ;; (where #:name "John" #:age 15 #:email "john@artanis.com")
-    ;; ==> name="John" and age=15 and email="john@artanis.com"
-    (((? keyword? key) (? non-list? val) . rest)
-     (let* ((k (->key/pred key))
-            (str (get-the-conds-str k val)))
+    (else
+     (let* ((all (->parts conds))
+            (parts (remove string-null? all)))
        (string-concatenate
-        `(,(get-prefix) ,str
-          ,(if (null? rest) "" (get-and/or))
-          ,(parameterize ((get-prefix "")) (apply gen-cond rest))))))
-    ;; group mode:
-    ;; (where #:name '("John" "Tom" "Jim")) ==> name="John" or name="Tom" or name="Jim"
-    (((? keyword? key) (vals ...) . rest)
-     (let* ((kp (->key/pred key))
-            (fmt (string-concatenate `(,(get-prefix) "~{" ,kp "~a~^" ,(->or/and kp) "~}"))))
-       (format #f fmt (map ->quote vals))))
-    (else (throw 'artanis-err 500 gen-cond
-                 (format #f "[SQL]~a: invalid condition pattern `~a'"
-                         (get-prefix) conds)))))
+        (list (get-prefix)
+              (match parts
+                (() "")
+                ((part) part)
+                (else (string-join (map ->operand parts) (get-and/or))))))))))
 
 ;; Order of Precedence in SQL
 ;; It is important to understand how the database evaluates multiple comparisons in the WHERE clause.
@@ -592,7 +661,7 @@
 ;; (evaluated from Left to Right).
 
 ;; (where (/or #:name "John" #:age 15)) ==> " where  name=\"John\"  or  age=15 "
-;; (where #:a 1 (/or #:c 3 #:d 4)) ==> " where  a=1  and  c=3  or  d=4 "
+;; (where #:a 1 (/or #:c 3 #:d 4)) ==> " where a=1 and (c=3 or d=4)"
 ;; Complex rules could be done with string templation.
 (define (/or . conds)
   (parameterize ((get-and/or " or ") (get-prefix ""))
