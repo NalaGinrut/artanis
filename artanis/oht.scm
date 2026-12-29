@@ -89,13 +89,15 @@
     (when (not (memq method ml))
       (hash-set! *http-options-table* digest (cons method ml)))))
 
-(define (define-handler method raw-rule opts-and-handler)
+;; static?: it's the rule for the files in pub, see find-rule-key.
+(define* (define-handler method raw-rule opts-and-handler #:key (static? #f))
   (let* ((rule (string-trim-right raw-rule #\/))
          (keys (rule->keys rule))
          (path-regexp (compile-rule rule))
          (opts (oah->opts opts-and-handler))
          (handler (oah->handler opts-and-handler)))
     (http-options-add! method rule)
+    (add-rule! method rule path-regexp static?)
     (hash-set! *handlers-table*
                (cons method path-regexp)
                (make-handler-context handler keys (generate-rule-uid raw-rule)

@@ -251,9 +251,11 @@
   ;; avoid a common warn
   (get "/" #:cache #t (lambda () "no index.html but it works!"))
   (let ((srule (format #f "^/.+\\.(~{~a~^|~})$" (lset-difference eq? statics exclude))))
-    (if cache-statics?
-        (get srule #:cache '(static) (lambda (rc) (:cache rc)))
-        (get srule static-page-emitter))))
+    (define-handler 'GET srule
+      (if cache-statics?
+          `(#:cache (static) ,(lambda (rc) (:cache rc)))
+          (list static-page-emitter))
+      #:static? #t)))
 
 (define (check-invalid-config)
   (when (and (not (linux-version>=? "3.9")) (get-conf '(server multi)))

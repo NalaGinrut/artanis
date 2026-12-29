@@ -342,6 +342,12 @@ You can use regular expressions as a URL rule argument.
 #+end_src
 
 /static-page-emitter/ is a GNU Artanis API that sends a static file (images, data files) to the client.
+
+When more than one rule matches a path, the rule that is the very text of the path is used, otherwise the one that
+was defined first: */p/new* is always before */p/:id*. The rule for static files, see src_scheme[:exports code]{#:statics} of /init-server/, only
+counts when there's such a file in *pub*. A rule that is defined again replaces the old one, and */p/:id* and
+*/p/:name* are the same rule.
+
 ** Database operating
 GNU Artanis supports mysql/postgresql/sqlite3. We use mysql as an example here.
 

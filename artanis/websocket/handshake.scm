@@ -30,6 +30,7 @@
 (define-module (artanis websocket handshake)
   #:use-module (artanis utils)
   #:use-module (artanis env)
+  #:use-module ((artanis route) #:select (find-rule-key))
   #:use-module (artanis config)
   #:use-module ((artanis logger) #:select (artanis-log))
   #:use-module (artanis irregex)
@@ -78,7 +79,7 @@
 ;; send on a connection, #f for websocket.msgrate and websocket.pingrate.
 
 (define-record-type websocket-rule
-  (fields irx rule protocol overflow msgrate pingrate))
+  (fields irx regexp rule protocol overflow msgrate pingrate))
 
 (define *websocket-rules* '())
 
@@ -102,7 +103,7 @@
               name rate rule)))
    '(msgrate pingrate) (list msgrate pingrate))
   (set! *websocket-rules*
-        (cons (make-websocket-rule (string->irregex regexp) rule protocol
+        (cons (make-websocket-rule (string->irregex regexp) regexp rule protocol
                                    overflow msgrate pingrate)
               *websocket-rules*)))
 
@@ -139,9 +140,14 @@
 (define (websocket-request-path req)
   (string-trim-right (request-path req) #\/))
 
+;; NOTE: When several rules match, it must be the one whose handler is called,
+;;       that may also be a rule of plain HTTP.
 (define (find-websocket-rule path)
-  (find (lambda (r) (irregex-match (websocket-rule-irx r) path))
-        *websocket-rules*))
+  (let ((key (find-rule-key 'GET path)))
+    (find (if key
+              (lambda (r) (string=? (websocket-rule-regexp r) (cdr key)))
+              (lambda (r) (irregex-match (websocket-rule-irx r) path)))
+          *websocket-rules*)))
 
 ;; The idle timeout of connections of this route, in seconds. 0 means none.
 (define (websocket-rule-timeout r)

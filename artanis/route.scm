@@ -52,6 +52,8 @@
             route-context?
 
             get-header
+            add-rule!
+            find-rule-key
             init-rule-handler-key!
             init-rule-handler-and-keys!
             init-rule-path-regexp!
@@ -126,19 +128,55 @@
     (init-query! rc) ; init query-string and post body
     rc))
 
+;; How to find the key of *handlers-table* for a path:
+;; (method . rule) -> rule as below, for a path which is the very text of a rule.
+(define *exact-rules* (make-hash-table))
+;; All rules as #(key regexp static?), in the order of their definition.
+(define *rules-in-order* (new-queue))
+
+;; NOTE: Call it before the handler is put into *handlers-table*.
+(define (add-rule! method rule path-regexp static?)
+  (let* ((key (cons method path-regexp))
+         (r (vector key (string->irregex path-regexp) static?)))
+    (hash-set! *exact-rules* (cons method rule) r)
+    ;; A rule that is defined again keeps its place.
+    (when (not (hash-ref *handlers-table* key))
+      (queue-in! *rules-in-order* r))))
+
+;; The key of the rule for path, #f if there's none. When there are several
+;; which match:
+;; 1. The rule whose text is the path itself, e.g. "/p/new" is before "/p/:id".
+;;    It has to match as well: "/a*b" is a regexp, which the path "/a*b" isn't
+;;    an example of.
+;; 2. The one that was defined first. But the rule for static files, which
+;;    init-server defines, only counts when there's such a file, so that
+;;    "/tag/:name" can have "/tag/a.js".
+;; FIXME: each method should have its own table
+(define (find-rule-key method path)
+  (define (defined? key) (and (hash-ref *handlers-table* key) key))
+  (define (matches? r)
+    (let ((key (vector-ref r 0)))
+      (and (eq? method (car key))
+           (irregex-match (vector-ref r 1) path)
+           (defined? key))))
+  (define (static-file?)
+    (and=> (decode-static-path path)
+           (lambda (name) (file-exists? (static-filename name)))))
+  (define (static? r) (vector-ref r 2))
+  (define exact (hash-ref *exact-rules* (cons method path)))
+  (or (and exact (matches? exact) (vector-ref exact 0))
+      (let lp ((rules (queue-slots *rules-in-order*)) (static #f))
+        (cond
+         ((null? rules) static)
+         ((not (matches? (car rules))) (lp (cdr rules) static))
+         ((or (not (static? (car rules))) (static-file?))
+          (vector-ref (car rules) 0))
+         (else (lp (cdr rules) (or static (vector-ref (car rules) 0))))))))
+
 ;; find & set the key of rule-handler,
 ;; which is used to find the (handler . keys)
-;; FIXME: each method should have its own table
-;; FIXME: use better data structure other than hashtable to make it faster
 (define (init-rule-handler-key! rc)
-  (define rmtd (rc-method rc))
-  (define path (rc-path rc))
-  (define (key-matches-route? pattern)
-    (let ((method (car pattern))
-          (path-regexp (cdr pattern)))
-      (and (eq? rmtd method)
-           (irregex-match path-regexp path))))
-  (rc-rhk! rc (find key-matches-route? (hash-keys *handlers-table*))))
+  (rc-rhk! rc (find-rule-key (rc-method rc) (rc-path rc))))
 
 ;; find&set! the rule handler to rc
 (define (init-rule-handler-and-keys! rc)
