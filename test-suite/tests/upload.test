@@ -23,7 +23,9 @@
   #:use-module (web request)
   #:use-module (web uri)
   #:use-module (ice-9 ftw)
+  #:use-module (ice-9 iconv)
   #:use-module (ice-9 textual-ports)
+  #:use-module ((srfi srfi-1) #:select (delete-duplicates))
   #:use-module (test-suite lib))
 
 (eval-when (eval load compile)
@@ -135,6 +137,46 @@
       "Content-Type" "text/plain" ("charset" "utf-8"))
      ("A:b;name=f ; c = \"d\""
       "A" "b" ("name" "f") ("c" "d"))))
+  ;; What comes of the parts of a form: (name file-name type size) of each.
+  (define (parse str)
+    (catch 'artanis-err
+      (lambda ()
+        (map (lambda (mfd)
+               (list (mfd-name mfd) (mfd-filename mfd) (mfd-type mfd)
+                     (- (mfd-end mfd) (mfd-begin mfd) -1)))
+             (reverse
+              (parse-mfds (string->utf8 "--B") (string->utf8 str)))))
+      (lambda (k status . _) status)))
+  (define whole
+    (string-append (part "Content-Disposition: form-data; name=\"a\"" crlf crlf)
+                   (part "content-type: image/png" crlf
+                         "CONTENT-DISPOSITION: form-data; name=\"f\"; filename=\"b\""
+                         crlf crlf "123")
+                   "--B--" crlf))
+  (pass-if-equal "other cases, another order, and no data"
+      '(("a" #f #f 0) ("f" "b" "image/png" 3))
+    (parse whole))
+  (pass-if-equal "no part" '() (parse "--B--\r\n"))
+  (pass-if-equal "a part without Content-Disposition" 400
+    (parse (string-append (part "Content-Type: text/plain" crlf crlf "x")
+                          "--B--" crlf)))
+  (pass-if-equal "a name which isn't in UTF-8" '(400 400 400)
+    (map (lambda (bytes)
+           (catch 'artanis-err
+             (lambda ()
+               (parse-mfds (string->utf8 "--B")
+                           (string->bytevector
+                            (string-append
+                             (file (list->string (map integer->char bytes)) "x")
+                             "--B--" crlf)
+                            "ISO-8859-1")))
+             (lambda (k status . _) status)))
+         ;; the last one would be a character above U+10FFFF
+         '((97 255) (195 40) (97 244 191 128 178))))
+  (pass-if-equal "a form that ends too early" '(400)
+    (delete-duplicates
+     (map (lambda (n) (parse (substring whole 0 n)))
+          (iota (- (string-length whole) 2)))))
   (system* "rm" "-rf" dir))
 
 (rmdir top)

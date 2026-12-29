@@ -104,15 +104,6 @@
 (define (content-type-is-mfd? rc)
   (%content-type-is-mfd? (rc-req rc)))
 
-(define *valid-meta-header* (string->utf8 "Content-Disposition:"))
-(define meta-header-length (bytevector-length *valid-meta-header*))
-(define (headline? body boundary from)
-  (define blen (bytevector-length boundary))
-  (let ((start (+ from blen 2)))
-    (and (subbv=? body boundary from (+ from blen -1)) ; first line is boundary
-         (subbv=? body *valid-meta-header* start
-                  (+ start meta-header-length -1)))))
-
 (define (header-trim s)
   ;; NOTE: We need to trim #\return.
   ;;       Since sometimes we encounter "\n\r" rather than "\n" as newline.
@@ -163,6 +154,9 @@
 ;; NOTE: convert boundary to bytevector before pass in.
 (define (parse-mfds boundary body)
   (define-syntax-rule (-> h k) (and=> (assoc-ref h k) car))
+  ;; The name of a header isn't case sensitive (RFC 9110 5.1).
+  (define (header-ref headers name)
+    (and=> (assoc name headers string-ci=?) cdr))
   (define len (bytevector-length body))
   (define blen (bytevector-length boundary))
   (define (is-boundary? from)
@@ -174,12 +168,12 @@
     (subbv=? body #u8(13 10) from (+ from 1)))
   (define (get-headers from)
     (cond
-     ((headline? body boundary from)
+     ((is-boundary? from)
       (let lp((start (+ from blen 2)) (end (bv-read-line body (+ from blen 2))) (ret '()))
         (cond
          ((blankline? start) (cons ret (1+ end))) ; end of headers
          (else
-          (let ((line (subbv->string body "utf-8" start (- end start)))
+          (let ((line (utf8->string (bv-slice body start : (1- end))))
                 (llen (- end start -1)))
             (lp (+ start llen) (bv-read-line body (+ start llen))
                 (cons (->mfd-header line) ret)))))))
@@ -196,23 +190,34 @@
         ;; NOTE: There'd be 3 chars need to be dropped, \r\n(head) and \r(tail)
         (- i 3))
        (else (lp (1+ i))))))
-  ;; ENHANCEMENT: use Fast String Matching to move forward quicker
-  (let lp((i 0) (mfds '()))
-    (cond
-     ((is-end-line? i) mfds)
-     ((<= i len)
-      (let* ((hp (get-headers i))
-             (headers (car hp))
-             (start (cdr hp))
-             (end (get-content-end start))
-             (dispos (assoc-ref headers "Content-Disposition"))
-             (filename (-> dispos "filename"))
-             (name (-> dispos "name"))
-             (type (-> headers "Content-Type"))
-             (mfd (make-mfd (car dispos) name filename start end type)))
-        (lp (+ end 3) (cons mfd mfds))))
-     (else (throw 'artanis-err 400 parse-mfds
-                  "Wrong multipart form body ~a!" body)))))
+  (define (parse)
+    ;; ENHANCEMENT: use Fast String Matching to move forward quicker
+    (let lp((i 0) (mfds '()))
+      (cond
+       ((is-end-line? i) mfds)
+       ((<= i len)
+        (let* ((hp (get-headers i))
+               (headers (car hp))
+               (start (cdr hp))
+               (end (get-content-end start))
+               (dispos (or (header-ref headers "Content-Disposition")
+                           (throw 'artanis-err 400 parse-mfds
+                                  "No Content-Disposition in a part of the form")))
+               (filename (-> dispos "filename"))
+               (name (or (-> dispos "name") ""))
+               (type (and=> (header-ref headers "Content-Type") car))
+               (mfd (make-mfd (car dispos) name filename start end type)))
+          (lp (+ end 3) (cons mfd mfds))))
+       (else (throw 'artanis-err 400 parse-mfds
+                    "Wrong multipart form body ~a!" body)))))
+  (catch #t
+    parse
+    (lambda (k . args)
+      (if (eq? k 'artanis-err)
+          (apply throw k args)
+          ;; It ends too early, or there's a name which isn't in UTF-8.
+          (throw 'artanis-err 400 parse-mfds
+                 "The multipart form body can't be read: ~a" (cons k args))))))
 
 ;; The name of the file that the client gives, without any directory. Some
 ;; clients send the whole path, with "/" or "\". Blanks around it are dropped,
