@@ -88,11 +88,40 @@
    (sendmail-attachements sm))
   (display bdr-end port))
 
+;; A line break in a header would begin another header, or the message. And no
+;; other control character is allowed there but the tab, see RFC 5322 2.2.
+(define (header-text who value)
+  (let ((str (object->string value display)))
+    (if (string-any (lambda (c)
+                      (and (not (char=? c #\tab))
+                           (char-set-contains? char-set:iso-control c)))
+                    str)
+        (throw 'artanis-err 500 send-the-mail
+               "Invalid control character in ~a of a mail: ~s" who str)
+        str)))
+
+(define (receiver sm)
+  (let ((to (header-text "To" (sendmail-to sm))))
+    (if (or (string-any (lambda (c) (not (char-whitespace? c))) to)
+            (has-header? sm "Cc")
+            (has-header? sm "Bcc"))
+        to
+        (throw 'artanis-err 500 send-the-mail "A mail has no receiver"))))
+
 ;; TODO: don't dump the header which exists in customed headers list
 (define (dump-headers port sm)
   (for-each (lambda (p)
-              (format port "~a: ~a~%" (car p) (cdr p)))
+              (format port "~a: ~a~%"
+                      (header-text "the name of a header" (car p))
+                      (header-text (car p) (cdr p))))
             (sendmail-headers sm)))
+
+(define (dump-address-and-subject port sm)
+  (format port "From: ~a~%To: ~a~%Subject: ~a~%"
+          (header-text "From" (sendmail-from sm))
+          (receiver sm)
+          (encode-header-value
+           (header-text "Subject" (sendmail-subject sm)))))
 
 (define (generate-boundary)
   (string-append "boundry-"(get-random-from-dev)))
@@ -102,8 +131,7 @@
   (define bdr (string-append "--" boundry "\n"))
   (call-with-output-string
     (lambda (port)
-      (format port "From: ~a~%To: ~a~%Subject: ~a~%"
-              (sendmail-from sm) (sendmail-to sm) (sendmail-subject sm))
+      (dump-address-and-subject port sm)
       (display "MIME-Version: 1.0\n" port)
       (dump-headers port sm)
       (display (string-append "Content-Type: multipart/mixed; boundary=\""
@@ -147,9 +175,7 @@
 (define (dump-as-normal-mail sm)
   (call-with-output-string
    (lambda (port)
-     (format port "From: ~a~%To: ~a~%Subject: ~a~%"
-             (sendmail-from sm) (sendmail-to sm)
-             (encode-header-value (sendmail-subject sm)))
+     (dump-address-and-subject port sm)
      (display "MIME-Version: 1.0\n" port)
      (dump-headers port sm)
      (unless (has-header? sm "Content-Type")
@@ -194,14 +220,12 @@
 (define* (make-simple-mail-sender from to
                                   #:key (sender (get-conf '(mail sender)))
                                   (account #f))
-  (let ((sm (make-sendmail account sender from to "no subject" #f '() '())))
-    (lambda* (message #:key (attachements #f) (header #f) (subject #f))
-      (if (string? message)
-          (sendmail-message-set! sm message)
-          (throw 'artanis-err 500 make-simple-mail-sender
-                 "Invalid message format `~a', must be string!"
-                 message))
-      (and attachements (sendmail-attachements-set! sm attachements))
-      (and subject (sendmail-subject-set! sm subject))
-      (and header (sendmail-headers-set! sm header))
-      sm)))
+  ;; NOTE: Each mail is an object of its own, so that it has nothing of the one
+  ;;       before.
+  (lambda* (message #:key (attachements #f) (header #f) (subject #f))
+    (if (string? message)
+        (make-sendmail account sender from to (or subject "no subject")
+                       message (or header '()) (or attachements '()))
+        (throw 'artanis-err 500 make-simple-mail-sender
+               "Invalid message format `~a', must be string!"
+               message))))

@@ -51,4 +51,51 @@ hello world
       (format #t "~a -i -t ~s~%" sender (dump-as-normal-mail sm))
       ))
 
+  (pass-if-equal "The second mail has nothing of the first one"
+      '("no subject" () ())
+    (let ((sender (make-simple-mail-sender "from@test.com" "to@test.com")))
+      (sender "hello" #:subject "test" #:header '(("X-A" . "1"))
+              #:attachements '(("a" . #vu8(1))))
+      (let ((sm (sender "world")))
+        (list (sendmail-subject sm) (sendmail-headers sm)
+              (sendmail-attachements sm)))))
+
+  (pass-if-equal "Mails are different objects" '("hello" "world")
+    (let* ((sender (make-simple-mail-sender "from@test.com" "to@test.com"))
+           (a (sender "hello"))
+           (b (sender "world")))
+      (map sendmail-message (list a b))))
+
+  (pass-if-equal "No line break in a header"
+      (make-list 9 'artanis-err)
+    (map (lambda (sm)
+           (catch #t
+             (lambda () (dump-as-normal-mail sm))
+             (lambda (k . _) k)))
+         (list
+          ((make-simple-mail-sender "f\nX: 1" "t") "m")
+          ((make-simple-mail-sender "f" "t\r\nX: 1") "m")
+          ((make-simple-mail-sender "f" "t") "m" #:subject "s\nX: 1")
+          ((make-simple-mail-sender "f" "t") "m" #:subject "猫\nX: 1")
+          ((make-simple-mail-sender "f" "t") "m" #:header '(("A" . "b\rX: 1")))
+          ((make-simple-mail-sender "f" "t") "m" #:header '(("A\n" . "b")))
+          ((make-simple-mail-sender "f" "t") "m" #:subject "a\x07b")
+          ((make-simple-mail-sender "f" "t\x7f") "m")
+          ((make-simple-mail-sender "f" "t") "m" #:subject "\x00"))))
+
+  (pass-if-equal "A mail has a receiver" '(artanis-err artanis-err #t #t)
+    (map (lambda (sm)
+           (catch #t
+             (lambda () (string? (dump-as-normal-mail sm)))
+             (lambda (k . _) k)))
+         (list
+          ((make-simple-mail-sender "f" "") "m")
+          ((make-simple-mail-sender "f" " \t") "m")
+          ((make-simple-mail-sender "f" "") "m" #:header '(("Bcc" . "t")))
+          ((make-simple-mail-sender "f" "t") "m" #:subject "a\tb"))))
+
+  (pass-if-equal "Line breaks in the message" #t
+    (string-suffix? "\n\na\n\nb\n"
+                    (dump-as-normal-mail
+                     ((make-simple-mail-sender "f" "t") "a\n\nb"))))
   )
