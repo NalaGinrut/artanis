@@ -1,0 +1,73 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Runners ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+(define-module (test runner)
+  #:use-module (artanis utils)
+  #:use-module (artanis config)
+  #:use-module (artanis runner)
+  #:use-module (artanis server epoll)
+  #:use-module (artanis server server-context)
+  #:use-module (test-suite lib))
+
+(conf-set! '(server runners) 2)
+(init-wakeup-fd! (epoll-create 1))
+
+(define (new-client)
+  (let ((p (socketpair PF_UNIX SOCK_STREAM 0)))
+    (new-ragnarok-client (list (car p)))))
+
+;; What Ragnarok does: a task that is suspended is resumed after a while.
+(define (run-task client thunk)
+  (define (step k)
+    (call-with-prompt 'serve-one-request
+      k
+      (lambda (k . _)
+        (usleep 10000)
+        (for-each (lambda (item) (and (cdr item) (task-busy-end! (car item))))
+                  (take-woken-items!))
+        (step k))))
+  (step (lambda ()
+          (parameterize ((current-client client)
+                         (current-output-port (%make-void-port "w")))
+            (catch 'artanis-err thunk (lambda (k status . _) status))))))
+
+(define (slow) (usleep 300000) 'slow)
+
+(with-test-prefix "call-with-runner"
+  (pass-if-equal "the result" 'slow
+    (run-task (new-client) (lambda () (call-with-runner slow))))
+  (pass-if-equal "it takes too long" 504
+    (run-task (new-client) (lambda () (call-with-runner slow #:timeout 0.05))))
+  (pass-if-equal "another one after the one that took too long" '(504 again)
+    (run-task (new-client)
+              (lambda ()
+                (let ((first (catch 'artanis-err
+                               (lambda () (call-with-runner slow #:timeout 0.05))
+                               (lambda (k status . _) status))))
+                  (list first (call-with-runner (lambda () 'again)))))))
+  (pass-if-equal "it isn't started when nobody waits any more" '(504 504 504 #f)
+    (let ((started? #f))
+      (define (give-up thunk)
+        (run-task (new-client)
+                  (lambda () (call-with-runner thunk #:timeout 0.05))))
+      ;; There are two runners.
+      (let* ((a (give-up slow))
+             (b (give-up slow))
+             (c (give-up (lambda () (set! started? #t)))))
+        (usleep 500000)
+        (list a b c started?)))))

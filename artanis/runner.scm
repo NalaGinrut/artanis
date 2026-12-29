@@ -53,13 +53,14 @@
   #:export (call-with-runner))
 
 (define-record-type <runner>
-  (make-runner thunk state result mutex client)
+  (make-runner thunk state result mutex client given-up?)
   runner?
   (thunk  runner-thunk)
   (state  runner-state  set-runner-state!)  ; pending | done
   (result runner-result set-runner-result!) ; a thunk to return or rethrow
   (mutex  runner-mutex)
-  (client runner-client))                   ; client of the waiting task
+  (client runner-client)                    ; client of the waiting task
+  (given-up? runner-given-up? set-runner-given-up?!)) ; nobody waits for it
 
 (define *runner-queue* (new-queue))
 (define *runner-mutex* (make-mutex))
@@ -76,7 +77,9 @@
 (define (execute-runner! r)
   (let ((result
          (cond
-          ((task-abandoned? (runner-client r))
+          ;; NOTE: A task that gave up one runner may wait for the next one.
+          ((or (with-mutex (runner-mutex r) (runner-given-up? r))
+               (task-abandoned? (runner-client r)))
            ;; The task has gone or given up waiting before we start, e.g.
            ;; the peer closed the connection, or the runner timed out while
            ;; queued. Don't run it, nobody will take the result.
@@ -163,7 +166,7 @@
     (let* ((client (current-client))
            (deadline (and timeout (positive? timeout)
                           (deadline-after timeout)))
-           (r (make-runner thunk 'pending #f (make-mutex) client)))
+           (r (make-runner thunk 'pending #f (make-mutex) client #f)))
       ;; NOTE: We tag runners as high prio task, so that the scheduler will
       ;;       return to the client as soon as possible when the runner is
       ;;       done.
@@ -180,7 +183,8 @@
          ((and deadline (deadline-passed? deadline))
           ;; Give up waiting. The task stays busy until the runner is done,
           ;; so the connection won't be closed under the runner's feet.
-          (task-abandon! client)
+          (with-mutex (runner-mutex r) (set-runner-given-up?! r #t))
+          (task-stop-waiting! client)
           (high-prio-task-remove! client)
           (throw 'artanis-err 504 call-with-runner
                  "The runner didn't finish in ~a seconds" timeout))

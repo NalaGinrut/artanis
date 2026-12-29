@@ -34,6 +34,7 @@
             task-busy?
             task-abandoned?
             task-abandon!
+            task-stop-waiting!
             task-busy-end!
             take-woken-items!
             take-expired-busy-clients!
@@ -269,8 +270,14 @@
   (with-mutex *busy-mutex*
     (and=> (hashq-ref *busy-tasks* client) busy-abandoned?)))
 
-;; Server thread only. The task gives up waiting for the operation, e.g. its
-;; deadline has passed. The operation will be skipped if it's not started.
+;; Server thread only. The task gives up waiting for an operation, since its
+;; deadline has passed. The task goes on, and may begin another operation.
+(define (task-stop-waiting! client)
+  (and=> (hashq-ref *busy-tasks* client)
+         (lambda (b) (busy-deadline-set! b #f))))
+
+;; Server thread only. The task has gone. Its operations will be skipped if
+;; they're not started.
 (define (task-abandon! client)
   (and=> (hashq-ref *busy-tasks* client)
          (lambda (b)
