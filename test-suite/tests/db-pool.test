@@ -20,7 +20,7 @@
 (define-module (dbi dbi)
   #:export (dbi-open dbi-query dbi-params-query dbi-get_status dbi-close
             dbi-get_row dbi-affected-rows dbi-conn-reset
-            up? opened queries))
+            up? opened queries rows))
 (define up? #t)
 (define opened 0)
 (define queries '())                            ; the last one first
@@ -29,12 +29,23 @@
   (vector opened up?))
 (define (dbi-close raw) (vector-set! raw 1 #f))
 (define (dbi-get_status raw)
-  (if (vector-ref raw 1) '(0 . "ok") '(2006 . "no connection")))
+  (if (vector-ref raw 1)
+      (cons 0 (or row-status "ok"))
+      '(2006 . "no connection")))
 (define (dbi-query raw sql) (dbi-params-query raw sql #f))
 (define (dbi-params-query raw sql params)
   (set! queries (cons (list (vector-ref raw 0) (vector-ref raw 1) sql params)
                       queries)))
-(define (dbi-get_row raw) #f)
+(define rows '())                               ; what is left of the result
+(define row-status #f)
+(define (dbi-get_row raw)
+  (cond
+   ((null? rows) (set! row-status "row end") #f)
+   (else
+    (let ((row (car rows)))
+      (set! rows (cdr rows))
+      (set! row-status "row fetched")
+      row))))
 (define (dbi-affected-rows raw) 0)
 (define (dbi-conn-reset raw) #t)
 
@@ -157,3 +168,15 @@
            (DB-close conn)
            (list (and (eq? ret conn) same?) (cadr query) (cddr query)
                  (length (idle)))))))))
+
+(with-test-prefix "rows"
+  (pass-if-equal "a few at a time, none is lost"
+      '(((a . 1) (a . 2)) () ((a . 3) (a . 4)) ((a . 5)) ())
+    (quiet
+     (let ((conn (get-conn-from-pool!)))
+       (module-set! (resolve-module '(dbi dbi)) 'rows
+                    '((a . 1) (a . 2) (a . 3) (a . 4) (a . 5)))
+       (let ((ret (map-in-order (lambda (n) (DB-get-n-rows conn n))
+                                '(2 0 2 2 2))))
+         (DB-close conn)
+         ret)))))

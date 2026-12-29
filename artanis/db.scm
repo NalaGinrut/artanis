@@ -546,22 +546,20 @@ PRAGMA busy_timeout = 5000;
     (throw 'artanis-err 500 DB-get-n-rows
            "Can't query from a closed connection ~a!" conn))
    (else
-    (let lp ((next (dbi-get_row (<connection>-conn conn)))
-             (cnt 0)
-             (result '()))
-      (let ((reason (db-conn-returned-reason conn)))
-        (match reason
-          ("row end"
-           (reverse! result))
-          ("row fetched"
-           (if (>= cnt n)
-               (reverse! result)
-               (lp (dbi-get_row (<connection>-conn conn))
-                   (1+ cnt)
-                   (cons next result))))
-          (else
-           (throw 'artanis-err 500 DB-get-n-rows
-                  "Failed to get rows: ~a" reason))))))))
+    ;; NOTE: Don't fetch a row that isn't returned, the next call needs it.
+    (let lp ((cnt 0) (result '()))
+      (if (>= cnt n)
+          (reverse! result)
+          (let* ((row (dbi-get_row (<connection>-conn conn)))
+                 (reason (db-conn-returned-reason conn)))
+            (match reason
+              ("row end"
+               (reverse! result))
+              ("row fetched"
+               (lp (1+ cnt) (cons row result)))
+              (else
+               (throw 'artanis-err 500 DB-get-n-rows
+                      "Failed to get rows: ~a" reason)))))))))
 
 (define (DB-affected-rows conn)
   (cond
