@@ -617,8 +617,7 @@
                     (if (not wcond)
                         (let-values (((k v) (->kv kvp)))
                           (->sql insert into tname k values v))
-                        (parameterize ((current-param-index 1)
-                                       (current-param-list (new-queue)))
+                        (with-new-statement
                           (let* ((kvp/ordered (reverse kvp))
                                  (flat (apply append
                                               (map (lambda (kv)
@@ -630,13 +629,9 @@
                                  (set-str (kv->bind-str flat))
                                  (cnd (cond
                                        ((promise? wcond) (force wcond))
-                                       (else wcond)))
-                                 (sql (format #f "update ~a set ~a ~a;"
-                                              tname set-str
-                                              (string-trim-both cnd)))
-                                 (params (map value-detect
-                                              (queue-slots (current-param-list)))))
-                            (values sql params))))))
+                                       (else wcond))))
+                            (format #f "update ~a set ~a ~a;"
+                                    tname set-str (string-trim-both cnd)))))))
         (let ((conn (get-conn-from-rc/conn rc/conn make-table-setter)))
           (if (sql-to-string?)
               (values sql params)
@@ -813,8 +808,7 @@
     (verify-identifier make-table-getter 'tname tname)
     (call-with-values
         (lambda ()
-          (parameterize ((current-param-index 1)
-                         (current-param-list (new-queue)))
+          (with-new-statement
             (let* ((cnd (if (promise? condition) (force condition) condition))
                    (cnd+foreach (->foreach-clause cnd foreach))
                    (group-str (->group-by group-by))
@@ -829,10 +823,8 @@
                                    ""))
                    (opts (string-concatenate
                           (list cnd+foreach group-str order-str ret-str offset-str)))
-                   (col-str (format #f "~{~a~^,~}" (->mix columns functions)))
-                   (sql (format #f "select ~a from ~a ~a;" col-str tname opts))
-                   (params (map value-detect (queue-slots (current-param-list)))))
-              (values sql params))))
+                   (col-str (format #f "~{~a~^,~}" (->mix columns functions))))
+              (format #f "select ~a from ~a ~a;" col-str tname opts))))
       (lambda (sql params)
         (cond
          ((or dump (sql-to-string?)) (values sql params))
@@ -953,19 +945,16 @@
       (verify-identifier make-table-counter #:group-by group-by))
     (call-with-values
         (lambda ()
-          (parameterize ((current-param-index 1)
-                         (current-param-list (new-queue)))
+          (with-new-statement
             (let* ((cnd (if (promise? condition) (force condition) condition))
                    (group-str (if group-by
                                   (format #f " group by ~a " group-by)
                                   ""))
                    (select-prefix (if group-by
                                       (format #f "~a, " group-by)
-                                      ""))
-                   (sql (format #f "select ~acount(~a) as ~a from ~a~a~a;"
-                                select-prefix key column tname cnd group-str))
-                   (params (map value-detect (queue-slots (current-param-list)))))
-              (values sql params))))
+                                      "")))
+              (format #f "select ~acount(~a) as ~a from ~a~a~a;"
+                      select-prefix key column tname cnd group-str))))
       (lambda (sql params)
         (cond
          ((sql-to-string?) (values sql params))
@@ -1005,13 +994,11 @@
              condition
              "Say, (delay (where #:name \"nala\")), you need srfi-45."))
     (verify-identifier make-table-row-checker 'tname tname)
-    (parameterize ((current-param-index 1)
-                   (current-param-list (new-queue)))
-      (let* ((cnd (if (promise? condition) (force condition) condition))
-             (sql (format #f "select exists (select 1 from ~a ~a);"
-                          tname cnd))
-             (params (queue-slots (current-param-list)))
-             (conn (get-conn-from-rc/conn rc/conn make-table-row-checker)))
+    (let-values (((sql params)
+                  (with-new-statement
+                    (format #f "select exists (select 1 from ~a ~a);" tname
+                            (if (promise? condition) (force condition) condition)))))
+      (let ((conn (get-conn-from-rc/conn rc/conn make-table-row-checker)))
         (DB-query conn sql #:params params)
         (when (not (db-conn-success? conn))
           (DEBUG "Failed to execute SQL: `~a'~%~a!" sql (db-conn-failed-reason conn))

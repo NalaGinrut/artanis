@@ -426,6 +426,39 @@
           (lambda () (sql-quote "\\' or 1=1"))
           (lambda () (conf-set! '(db dbd) old))))))
 
+  (with-test-prefix "The values belong to their placeholders"
+    (define (with-dbd dbd thunk)
+      (let ((old (get-conf '(db dbd))))
+        (dynamic-wind
+          (lambda () (conf-set! '(db dbd) dbd))
+          (lambda ()
+            (parameterize ((use-params? #t)) (call-with-values thunk list)))
+          (lambda () (conf-set! '(db dbd) old)))))
+    (define (nested)
+      (->sql select * from 't
+             (where #:owner 7 (/or #:c 3 #:d 4) (/in #:id '(1 2)) #:e "?")))
+    (for-each
+     (lambda (dbd)
+       (pass-if-equal (format #f "nested conditions, ~a" dbd)
+           '("select * from t where owner=? and (c=? or d=?) and id in (?,?) and e=?;"
+             (7 3 4 1 2 "?"))
+         (with-dbd dbd nested))
+       (pass-if-equal (format #f "insert, ~a" dbd)
+           '("insert into t (a,b) values (?,?);" (1 "x"))
+         (with-dbd dbd
+           (lambda () (->sql insert into 't '(a b) values '(1 "x")))))
+       (pass-if-equal (format #f "a condition alone, ~a" dbd) '(" where a=?")
+         (with-dbd dbd (lambda () (where #:a 1))))
+       (pass-if-equal (format #f "FPRM getter, ~a" dbd)
+           '("select * from t  where (c=? or d=?) and a=? limit ?  offset ? ;"
+             (3 4 7 10 20))
+         (with-dbd dbd
+           (lambda ()
+             (((@@ (artanis fprm) make-table-getter) #f)
+              't #:dump #t #:ret 10 #:offset 20
+              #:condition (delay (where (/or #:c 3 #:d 4) #:a 7)))))))
+     '(mysql sqlite3)))
+
   (with-test-prefix "Mixed scenarios"
     ;; Test that sql-type annotations are ignored when use-params? is #f
     (parameterize ((use-params? #f))

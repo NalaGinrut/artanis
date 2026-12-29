@@ -41,6 +41,7 @@
             use-params?
             current-param-index
             current-param-list
+            with-new-statement
             add-param!
             kv->bind-str
             value-detect
@@ -150,7 +151,9 @@
      (when (sql-type? value)
        (artanis-warn
         "SQL type anno is only for postgresql, not ~a~%" (current-dbd)))
-     "?")
+     (if (in-statement?)
+         (string-append *param-mark* (number->string index) ">")
+         "?"))
     (else
      (throw 'artanis-err 500 make-placeholder
             "Unknown DBD `~a'" (current-dbd)))))
@@ -193,6 +196,43 @@
       (queue-in! params actual-value)
       (current-param-index (+ index 1))
       (fix placeholder)))))
+
+;; MySQL and SQLite only have "?", the first one gets the first value and so
+;; on. But a nested part, like (/in ...) in (where ...), is evaluated before
+;; what stands on its left, so the values come in another order than their
+;; placeholders. So a placeholder is a mark with the index of its value until
+;; the statement is complete.
+;; NOTE: The mark is random, so that no text in the statement can look like it.
+(define in-statement? (make-parameter #f))
+(define *param-mark*
+  (format #f "<param-~36r-"
+          (random (expt 2 64) (random-state-from-platform))))
+(define *param-mark-re*
+  (sre->irregex `(: ,*param-mark* (=> index (+ num)) ">")))
+
+;; BODY makes the text of a statement. Returns it and the values to bind.
+(define-syntax-rule (with-new-statement body ...)
+  (parameterize ((in-statement? #t)
+                 (current-param-index 1)
+                 (current-param-list (new-queue)))
+    ;; NOTE: current-param-list is parameterizing protected global var,
+    ;;       though it's thread safe, we still need make sure it's
+    ;;       sequential, so we must use let* here.
+    (let* ((sql (let () body ...))
+           (params (map value-detect (queue-slots (current-param-list)))))
+      (order-params sql params))))
+
+(define (order-params sql params)
+  (if (memq (current-dbd) '(mysql sqlite3))
+      (values (irregex-replace/all *param-mark-re* sql "?")
+              (irregex-fold *param-mark-re*
+                            (lambda (_ m ret)
+                              (cons (list-ref params
+                                              (1- (string->number
+                                                   (irregex-match-substring m 'index))))
+                                    ret))
+                            '() sql (lambda (_ ret) (reverse! ret))))
+      (values sql params)))
 
 (define-syntax ->
   (syntax-rules (end)
@@ -789,11 +829,4 @@
 (define-syntax ->sql
   (syntax-rules (select insert alter create update delete use drop truncate open)
     ((_ type rest ...)
-     (parameterize ((current-param-index 1)
-                    (current-param-list (new-queue)))
-       ;; NOTE: current-param-list is parameterizing protected global var,
-       ;;       though it's thread safe, we still need make sure it's
-       ;;       sequential, so we must use let* here.
-       (let* ((sql (->sql-internal type rest ...))
-              (params (map value-detect (queue-slots (current-param-list)))))
-         (values sql params))))))
+     (with-new-statement (->sql-internal type rest ...)))))
