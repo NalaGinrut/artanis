@@ -1,0 +1,107 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Authentication ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+;; A driver without a database: it has one user.
+(define-module (dbi dbi)
+  #:export (dbi-open dbi-query dbi-params-query dbi-get_status dbi-close
+            dbi-get_row dbi-affected-rows dbi-conn-reset row passwd))
+(define row #f)
+(define passwd #f)
+(define (dbi-open . _) (list 'raw))
+(define (dbi-close raw) #t)
+(define (dbi-get_status raw) '(0 . "ok"))
+(define (dbi-query raw sql) #t)
+(define (dbi-params-query raw sql params)
+  (set! row (and (equal? params '("nala")) `(("passwd" . ,passwd)))))
+(define (dbi-get_row raw) row)
+(define (dbi-affected-rows raw) 0)
+(define (dbi-conn-reset raw) #t)
+
+(define-module (test auth)
+  #:use-module (artanis artanis)
+  #:use-module (artanis db)
+  #:use-module (artanis env)
+  #:use-module (artanis config)
+  #:use-module (artanis utils)
+  #:use-module (artanis security passwd)
+  #:use-module (web request)
+  #:use-module (web response)
+  #:use-module (web uri)
+  #:use-module (rnrs bytevectors)
+  #:use-module (test-suite lib))
+
+(setlocale LC_ALL "C.UTF-8")
+(conf-set! '(server syspage path) "pages")
+(conf-set! 'database '(postgresql "u" "p" "db" (tcp "127.0.0.1:5432")))
+(conf-set! '(db dbd) 'postgresql)
+(conf-set! '(db poolsize) 2)
+(define-syntax-rule (quiet body ...)
+  (parameterize ((current-output-port (%make-void-port "w"))
+                 (current-error-port (%make-void-port "w")))
+    body ...))
+(quiet (init-DB))
+(module-set! (resolve-module '(dbi dbi)) 'passwd (artanis-passwd-hash "a:b"))
+
+((@@ (artanis page) init-hook))
+(conf-set! '(session backend) 'simple)
+((@@ (artanis session) session-init))
+
+(define seen #f)
+(get "/basic"
+  #:auth `(basic ,(lambda (rc user passwd)
+                    (set! seen (list user passwd))
+                    (equal? seen '("nala" "a:b"))))
+  (lambda (rc) (if (:auth rc) "in" "out")))
+(post "/table" #:auth '(table user "user" "passwd") #:session #t
+  (lambda (rc) (if (:auth rc) "in" "out")))
+
+(define* (fetch method path #:key (headers '()) (body #f))
+  (set! seen #f)
+  (quiet
+   (let ((req (build-request (build-uri 'http #:host "localhost" #:path path)
+                             #:method method
+                             #:headers `((host . ("localhost" . #f)) ,@headers)
+                             #:port (car (let ((s (socketpair PF_UNIX SOCK_STREAM 0)))
+                                           (list (car s)))))))
+     (call-with-values
+         (lambda ()
+           ((@@ (artanis page) work-with-request)
+            req (and body (string->utf8 body))))
+       (lambda (res body . _)
+         (if (= 200 (response-code res)) (utf8->string body)
+             (response-code res)))))))
+
+(define (basic str)
+  (let ((ret (fetch 'GET "/basic" #:headers `((authorization . (basic . ,str))))))
+    (cons ret (or seen '()))))
+
+(with-test-prefix "basic"
+  (pass-if-equal "right" '("in" "nala" "a:b") (basic "bmFsYTphOmI="))
+  (pass-if-equal "wrong" '("out" "nala" "x") (basic "bmFsYTp4"))
+  (pass-if-equal "no password" '("out" "nala" "") (basic "bmFsYTo="))
+  (pass-if-equal "no colon" '("out") (basic "bmFsYQ=="))
+  (pass-if-equal "not base64" '("out") (basic "?"))
+  (pass-if-equal "none" "out" (fetch 'GET "/basic")))
+
+(with-test-prefix "a table"
+  (define (login body) (fetch 'POST "/table" #:body body))
+  (pass-if-equal "wrong" '("out" "out" "out" "out" "out")
+    (map login '("user=nala&passwd=x" "user=nobody&passwd=x" "user=nala" "a=1" #f)))
+  (pass-if-equal "right" "in" (login "user=nala&passwd=a:b"))
+  (pass-if-equal "it takes no connection for good" 2
+    (length (queue-slots (*conn-pool*)))))

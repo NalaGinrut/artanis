@@ -571,15 +571,22 @@
                      "Invalid mode `~a'~" mode))))))
 
 (define (auth-maker val rule keys)
-  (define-syntax-rule (->passwd rc passwd-field sql params)
-    (let* ((conn (get-conn-from-pool!))
-           (ret (DB-get-top-row (DB-query conn sql #:params params))))
+  ;; NOTE: DB-open keeps the connection in rc, it goes back into the pool when
+  ;;       the request is over.
+  (define (->passwd rc passwd-field sql params)
+    (let ((ret (DB-get-top-row (DB-query (DB-open rc) sql #:params params))))
       (and ret (assoc-ref ret passwd-field))))
-  (define-syntax-rule (post-ref post-data key)
-    (let ((ret (assoc-ref post-data key)))
+  (define (post-ref post-data key)
+    (let ((ret (assoc-ref (or post-data '()) key)))
       (if ret
           (car ret)
           "")))
+  ;; "user:passwd" in base64 -> (user . passwd), #f if it's something else.
+  ;; NOTE: The password may have ":" in it, the user can't (RFC 7617).
+  (define (->credentials str)
+    (let* ((text (false-if-exception (nss:base64-decode str)))
+           (i (and (string? text) (string-index text #\:))))
+      (and i (cons (substring text 0 i) (substring text (1+ i))))))
   (define (basic-checker rc p sql passwd-field)
     (let ((pw-encoded-hash (->passwd rc passwd-field sql #f)))
       (and pw-encoded-hash
@@ -595,7 +602,7 @@
       (let ((pw-encoded-hash (->passwd rc passwd-field sql params)))
         (cond
          ((not pw-encoded-hash)
-          (DEBUG "PW hash: ~a, SQL: ~a~%" pw-encoded-hash salt sql)
+          (DEBUG "No such a user, SQL: ~a~%" sql)
           #f)
          (else
           (artanis-passwd-verify pw-encoded-hash
@@ -608,13 +615,10 @@
       ((table) (run-checker))
       ((basic)
        (match (get-header rc 'authorization)
-         ;; NOTE: In match `=' opetator, the order of evaluation is from left to right.
-         ;;       So base64-decode will run first.
-         (`(basic . ,(= nss:base64-decode (= (cut string-split <> #\:) up)))
-          (let ((u (car up)) (p (cadr up)))
-            (if checker
-                (checker rc u p)
-                (basic-checker rc p (sql u) passwd-field))))
+         (`(basic . ,(= ->credentials (u . p)))
+          (if checker
+              (checker rc u p)
+              (basic-checker rc p (sql u) passwd-field)))
          (else #f)))
       (else (throw 'artanis-err 500 auth-maker
                    "Fatal BUG! Invalid mode! Shouldn't be here!" mode))))
