@@ -28,6 +28,7 @@
   #:use-module (artanis i18n json)
   #:use-module (artanis i18n sxml)
   #:use-module (artanis i18n locale)
+  #:use-module (ice-9 i18n)
   #:use-module (srfi srfi-19) ; for date manipulation
   #:use-module (srfi srfi-11) ; for let-values
   #:use-module (test-suite lib)
@@ -37,6 +38,11 @@
 ;; NOTE: The local date in expect-result is that of Japan.
 (setenv "TZ" "JST-9")
 (tzset)
+
+;; Not every machine has the locales which are used here.
+(define (need-locale! name)
+  (when (not (false-if-exception (make-locale LC_ALL name)))
+    (throw 'unsupported)))
 
 (define *virtual-time* 1735325608) ; mimic general timestamp in seconds
 (define *virtual-date* (time-utc->date
@@ -227,6 +233,7 @@ msgstr[2] \"Masz %d jabek.\"
 
   (pass-if "i18n locale translation test"
     (parameterize ((default-i18n-path *test-dir*))
+      (need-locale! "pl_PL.UTF-8")
       (prepare-pl-locale-test)
       (let-values (((res body) (test-from-request locale-test-request)))
         (string=? (utf8->string body) expect-locale-pl-result))))
