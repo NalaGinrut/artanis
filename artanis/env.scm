@@ -104,7 +104,7 @@
 ;; ("<http-url-rules>" (<methods-list))
 (define *http-options-table* (make-hash-table))
 
-;; NOTE: The init queue size equals to (server wqlen).
+;; NOTE: The init queue size equals to (db poolsize).
 ;;       If all the available DB conn were blocked, a new DB conn will be
 ;;       created, and never closed but just recycled by *conn-pool*.
 (define *conn-pool* (make-parameter #f))

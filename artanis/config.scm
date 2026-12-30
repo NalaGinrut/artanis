@@ -166,7 +166,10 @@ server.backlog = <integer>")
 
     ((server wqlen)
      64
-     "The length of the work queue in Artanis server.
+     "The maximum number of ready events the server core takes from the kernel in
+each round, i.e. the maxevents of epoll_wait. The events over it are taken in
+the next round, so it neither refuses requests nor limits the queue of them.
+See server.maxconns to limit the connections served at the same time.
 server.wqlen = <integer>")
 
     ((server trigger)
