@@ -134,8 +134,8 @@ db.lpc = <boolean>")
     ;; for server namespace
     ((server info)
      ,artanis-version
-     "Specify your own server info. It'll be Artanis-x.x.x by default, adding
-the artanis version number.
+     "Specify your own server info. A value like \"GNU Artanis-x.x.x\" is the
+default: the version of the running Artanis is told, whatever is written here.
 server.info = <string>")
 
     ((server nginx)
@@ -538,6 +538,15 @@ for the headers), and the connection is closed.
     ((none null #{}#) "")
     (else x)))
 
+;; "art create" writes the version of that day into artanis.conf.  Such a line
+;; stands for the default, so that the running version is told after Artanis was
+;; upgraded.  Any other text is the user's own.
+;; NOTE: parse-line drops the blanks of a value.
+(define (->server-info info)
+  (if (irregex-match "GNU ?Artanis-[0-9][-0-9a-f.]*(dirty)?" info)
+      server-info
+      (->none/str info)))
+
 (define-syntax-rule (->none/boolean x)
   (case (string->symbol (string-downcase x))
     ((false no none null disable) #f)
@@ -629,7 +638,7 @@ for the headers), and the connection is closed.
 
 (define (parse-namespace-server item)
   (match item
-    (('info info) (conf-set! '(server info) (->none/str info)))
+    (('info info) (conf-set! '(server info) (->server-info info)))
     (('nginx nginx) (conf-set! '(server nginx) (->bool nginx)))
     (('charset charset) (conf-set! '(server charset) charset))
     (`(syspage path ,path) (conf-set! '(server syspage path) path))

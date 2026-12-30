@@ -1,0 +1,50 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Config tests ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <mulei@gnu.org>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+(define-module (test config)
+  #:use-module (artanis env)
+  #:use-module (artanis config)
+  #:use-module (test-suite lib))
+
+(define (server-info-of str)
+  ((@@ (artanis config) parse-namespace-server) (list 'info str))
+  (get-conf '(server info)))
+
+(with-test-prefix "server.info"
+  (pass-if-equal "a generated one follows the running version"
+      artanis-version
+    (server-info-of "GNU Artanis-1.3.0"))
+  (pass-if-equal "a generated one with a commit too"
+      artanis-version
+    (server-info-of "GNU Artanis-1.3.0.217-3749-dirty"))
+  (pass-if-equal "as it comes from a line of artanis.conf"
+      artanis-version
+    ((@@ (artanis config) parse-config-item)
+     ((@@ (artanis config) parse-line) "server.info = GNU Artanis-1.3.0"))
+    (get-conf '(server info)))
+  (pass-if-equal "the user's own is kept"
+      "MyShop"
+    (server-info-of "MyShop"))
+  (pass-if-equal "the version can be left out"
+      "GNU Artanis"
+    (server-info-of "GNU Artanis"))
+  (pass-if-equal "text after the version makes it the user's own"
+      "GNUArtanis-1.3.0athome"
+    (server-info-of "GNUArtanis-1.3.0athome"))
+  (pass-if-equal "none"
+      ""
+    (server-info-of "none")))
