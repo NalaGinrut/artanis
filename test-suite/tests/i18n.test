@@ -20,6 +20,7 @@
 
 (define-module (test i18n)
   #:use-module (artanis utils)
+  #:use-module (artanis env)
   #:use-module (artanis artanis)
   #:use-module (artanis config)
   #:use-module (artanis cli)
@@ -33,6 +34,9 @@
   #:use-module (test-suite helper))
 
 (setlocale LC_ALL "ja_JP.UTF-8")
+;; NOTE: The local date in expect-result is that of Japan.
+(setenv "TZ" "JST-9")
+(tzset)
 
 (define *virtual-time* 1735325608) ; mimic general timestamp in seconds
 (define *virtual-date* (time-utc->date
@@ -148,33 +152,29 @@ msgstr[2] \"Masz %d jabek.\"
   "メリークリスマス, ローレンスさん!")
 
 (define (prepare-jp-json-test)
-  (when (not (file-exists? *test-dir*))
-    (mkdir *test-dir*))
-  (let ((port (open-file (format #f "~a/~a" *test-dir* "ja_JP.json") "w")))
+  (cli-run* mkdir -p ,(i18n-json-dir))
+  (let ((port (open-file (format #f "~a/~a" (i18n-json-dir) "ja_JP.json") "w")))
     (display test-jp-translation/json port)
     (close port))
   (conf-set! '(session i18n) 'json)
   (init-i18n))
 
 (define (prepare-jp-sxml-test)
-  (when (not (file-exists? *test-dir*))
-    (mkdir *test-dir*))
-  (let ((port (open-file (format #f "~a/~a" *test-dir* "ja_JP.scm") "w")))
+  (cli-run* mkdir -p ,(i18n-sxml-dir))
+  (let ((port (open-file (format #f "~a/~a" (i18n-sxml-dir) "ja_JP.scm") "w")))
     (write test-jp-translation/sxml port)
     (close port))
   (conf-set! '(session i18n) 'sxml)
   (init-i18n))
 
 (define (prepare-pl-locale-test)
-  (when (not (file-exists? *test-dir*))
-    (mkdir *test-dir*))
-  (cli-run* mkdir -p ,(format #f "~a/locale/pl_PL/LC_MESSAGES" *test-dir*))
+  (cli-run* mkdir -p ,(format #f "~a/pl_PL/LC_MESSAGES" (i18n-locale-mo-dir)))
   (let ((port (open-file (format #f "~a/pl.po" *test-dir*) "w")))
     (display test-pl-translation port)
     (close port)
     (cli-run* msgfmt ,(format #f "~a/pl.po" *test-dir*)
-              -o ,(format #f "~a/locale/pl_PL/LC_MESSAGES/~a.mo"
-                          *test-dir* (i18n-locale-domain)))
+              -o ,(format #f "~a/pl_PL/LC_MESSAGES/~a.mo"
+                          (i18n-locale-mo-dir) (i18n-locale-domain)))
     (conf-set! '(session i18n) 'locale)
     (init-i18n)))
 
@@ -214,23 +214,22 @@ msgstr[2] \"Masz %d jabek.\"
       (string=? (utf8->string body) expect-result)))
 
   (pass-if "i18n json translation test"
-    (parameterize ((i18n-json-dir *test-dir*))
+    (parameterize ((default-i18n-path *test-dir*))
       (prepare-jp-json-test)
       (let-values (((res body) (test-from-request jp-test-request)))
         (string=? (utf8->string body) js-expect-result))))
 
   (pass-if "i18n sxml translation test"
-    (parameterize ((i18n-sxml-dir *test-dir*))
+    (parameterize ((default-i18n-path *test-dir*))
       (prepare-jp-sxml-test)
       (let-values (((res body) (test-from-request jp-test-request)))
         (string=? (utf8->string body) js-expect-result))))
 
   (pass-if "i18n locale translation test"
-    (let ((mo-dir (format #f "~a/locale" *test-dir*)))
-      (parameterize ((i18n-locale-mo-dir mo-dir))
-        (prepare-pl-locale-test)
-        (let-values (((res body) (test-from-request locale-test-request)))
-          (string=? (utf8->string body) expect-locale-pl-result)))))
+    (parameterize ((default-i18n-path *test-dir*))
+      (prepare-pl-locale-test)
+      (let-values (((res body) (test-from-request locale-test-request)))
+        (string=? (utf8->string body) expect-locale-pl-result))))
 
   (pass-if "i18n non-lang test with cookie"
     (let-values (((res body) (test-from-request non-lang-reqest/cookie)))
