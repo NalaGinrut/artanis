@@ -82,13 +82,28 @@ $(MOD_OBJ)/%.go: $(MOD)/%.scm
 Makefile: $(SRC)/Makefile.in $(SRC)/configure
 	sh configure
 
-$(MOD)/version.scm:
-	$(V)echo -ne "Regenerating artanis/version.scm\n\r"
-	$(V)-rm -f $@
-	$(V)cat $(HEADER) > $@
-	$(V)$(GUILE) -c '(let ((port (open-file "$@" "a")))(format port "(define-module (artanis version) #:export (artanis-version)) (define artanis-version \"GNU Artanis-~a\")~%" "$(VERSION)"))'
+# Ask git for the version every time, since configure only knows the one of the
+# day it was generated. Without git (a release tarball), configure's is right.
+# The file is written only when the version changed, so that nothing is compiled
+# in vain; if git can't answer, a file that is there stays.
+$(MOD)/version.scm: FORCE
+	$(V)v=UNKNOWN; \
+	if [ -e $(SRC)/.git ]; then \
+	  v=`cd $(SRC) && sh build-aux/git-version-gen .tarball-version`; \
+	  if [ "$$v" = UNKNOWN ] && [ -s $@ ]; then \
+	    echo "WARNING: git can't tell the version, $@ is left as it is" >&2; exit 0; \
+	  fi; \
+	fi; \
+	if [ "$$v" = UNKNOWN ]; then v="$(VERSION)"; fi; \
+	{ cat $(HEADER) && \
+	  echo "(define-module (artanis version) #:export (artanis-version))" && \
+	  echo "(define artanis-version \"GNU Artanis-$$v\")"; } > $@.tmp || exit 1; \
+	if cmp -s $@.tmp $@; then rm -f $@.tmp; \
+	else echo "Regenerating artanis/version.scm: $$v"; mv -f $@.tmp $@; fi
 
-.PHONY: upload upload.gz upload.bz2 announce release.gz release.bz2 prepare clean modules install distclean distclean-mk bin version test docs clean-obj script
+FORCE:
+
+.PHONY: FORCE upload upload.gz upload.bz2 announce release.gz release.bz2 prepare clean modules install distclean distclean-mk bin version test docs clean-obj script
 
 $(SRC)/etc/artanis/artanis.conf:
 	$(V)$(GUILE) -L $(SRC) -C $(OBJ) -c '((@@ (artanis commands create) conf-handler) "$(SRC)/etc/artanis/")' > /dev/null || exit 15
@@ -206,8 +221,11 @@ clean-obj:
 distclean-mk:
 	-rm -f Makefile
 
-version: $(SRC)/.ARTANIS-VERSION $(SRC)/configure
-	$(V)$(MAKE) $(MOD)/version.scm
+version: $(SRC)/.ARTANIS-VERSION $(SRC)/configure $(MOD)/version.scm
+
+# Guile may copy the version into a module that uses it, so these are compiled
+# again when it changes.
+$(patsubst $(MOD)/%.scm,$(MOD_OBJ)/%.go,$(shell grep -rl --include='*.scm' "#:use-module (artanis version)" $(MOD))): $(MOD_OBJ)/version.go
 
 modules: $(MOD_OBJ)/version.go $(mod-ofile)
 
