@@ -105,7 +105,8 @@ FORCE:
 
 .PHONY: FORCE upload upload.gz upload.bz2 announce release.gz release.bz2 prepare clean modules install distclean distclean-mk bin version test docs clean-obj script
 
-$(SRC)/etc/artanis/artanis.conf:
+# It tells the version and the items that this Artanis knows.
+$(SRC)/etc/artanis/artanis.conf: $(addprefix $(MOD_OBJ)/,version.go config.go commands/create.go) | modules
 	$(V)$(GUILE) -L $(SRC) -C $(OBJ) -c '((@@ (artanis commands create) conf-handler) "$(SRC)/etc/artanis/")' > /dev/null || exit 15
 	$(V)-rm -f etc/artanis/README
 
