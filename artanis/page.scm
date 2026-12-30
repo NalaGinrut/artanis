@@ -158,7 +158,9 @@
             '())))
    (else (list (gen-content-length body)))))
 
-(define (handler-render handler rc)
+;; cache?: #f when handler isn't the one of the rule, e.g. for a request which
+;; #:with-auth has refused: the cache would send the page itself.
+(define* (handler-render handler rc #:key (cache? #t))
   (define (->bytevector body)
     (cond
      ((bytevector? body) body)
@@ -208,7 +210,7 @@
            (raise-exception e))
          (lambda ()
            (cond
-            ((has-cache-handler? (get-rule-uid rc))
+            ((and cache? (has-cache-handler? (get-rule-uid rc)))
              => (lambda (cache)
                   (call-with-values
                       (lambda ()
@@ -216,8 +218,13 @@
                             (handler)
                             (handler rc)))
                     (lambda* (body #:key pre-headers status mtime request-status)
-                      (cache rc body #:pre-headers pre-headers #:status status
-                             #:mtime mtime #:request-status request-status)))))
+                      ;; NOTE: A redirection or an error of the handler isn't
+                      ;;       the page.
+                      (if (and status (not (= status 200)))
+                          (values body #:pre-headers pre-headers #:status status
+                                  #:mtime mtime #:request-status request-status)
+                          (cache rc body #:pre-headers pre-headers #:status status
+                                 #:mtime mtime #:request-status request-status))))))
             (else
              (if (thunk? handler)
                  (handler)
@@ -284,11 +291,12 @@
                       (handler-render
                        (lambda ()
                          (redirect-to rc failed-rule))
-                       rc))
+                       rc
+                       #:cache? #f))
                      ('status
                       (render-sys-page 'client 401 (rc-req rc)))
                      ((? procedure? generator)
-                      (handler-render generator rc))
+                      (handler-render generator rc #:cache? #f))
                      (else
                       (throw 'artanis-err 500 work-with-request
                              "BUG: Wrong failed-rule ~a"
