@@ -1681,6 +1681,17 @@ A connection is reset with src_scheme[:exports code]{dbi-conn-reset} before it g
 temporary table or a changed session variable can't leak into the next request. If the reset fails, for example because the
 backend is gone, the connection is closed and replaced instead of being reused. src_scheme[:exports code]{(recycle-DB-conn conn)}
 returns a connection explicitly; the shortcuts and FPRM do it for you.
+
+If the client goes away while the handler waits, e.g. for a [[Asynchronous Runner][runner]], or the request times out, then nothing
+in the handler runs anymore. GNU Artanis gives back the connections which the request has taken, the one from
+src_scheme[:exports code]{(DB-open rc)} and those from src_scheme[:exports code]{(get-conn-from-pool!)}. It waits for the
+runner first, if one is running, since the runner may be using the connection. What a transaction has done is rolled back.
+The same goes for a handler which throws.
+
+A connection which has to live longer than the request, e.g. one kept in a global variable, isn't the request's:
+#+begin_src scheme
+(define conn (keep-DB-conn! (get-conn-from-pool!)))
+#+end_src
 ** Migration
 Migrations provide a way to do complicated modification of tables in a database by GNU Artanis.
 Here's an example.
@@ -3270,7 +3281,8 @@ Here's the API:
 - It returns the result of thunk directly.
 - src_scheme[:exports code]{#:timeout} is the maximum number of seconds to wait for the runner, *server.timeout* by
   default. 0 or src_scheme[:exports code]{#f} means no limit. When it passes, the task gives up waiting and throws,
-  while the runner keeps running to completion in the background.
+  while the runner keeps running to completion in the background. If the thunk uses a DB connection, then it goes back
+  into the pool once the runner is done, and a src_scheme[:exports code]{with-transaction} around it is rolled back.
 
 ** Asynchronous Runner principle
 
@@ -3286,7 +3298,8 @@ server core serves others. A call of src_scheme[:exports code]{call-with-runner}
 *NOTE:* Suspending a task leaves its dynamic extent, so a src_scheme[:exports code]{dynamic-wind} around
 src_scheme[:exports code]{call-with-runner} (or around anything which may wait, like writing to a slow client) runs
 its /after/ thunk each time the task waits, and its /before/ thunk each time it's resumed. Don't use it to release
-resources in a handler, see #:on-close of [[Streaming a response][response-emit-stream]].
+resources in a handler, see #:on-close of [[Streaming a response][response-emit-stream]]. DB connections are given back anyway,
+see [[DB connection pool][DB connection pool]].
 
 ** Asynchronous Runner Example
 

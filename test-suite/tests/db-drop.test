@@ -1,0 +1,329 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === Requests dropped while they hold a DB connection ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+;; A driver without a database: a connection is a vector #(id alive? in-transaction?).
+(define-module (dbi dbi)
+  #:use-module (srfi srfi-1)
+  #:use-module (ice-9 threads)
+  #:export (dbi-open dbi-query dbi-params-query dbi-get_status dbi-close
+            dbi-get_row dbi-affected-rows dbi-conn-reset
+            opened closed queries))
+(define opened 0)
+(define closed 0)
+(define queries '())                            ; the last one first
+(define mutex (make-mutex))
+(define busy '())                               ; the ones a query runs on
+(define (enter! raw)
+  (with-mutex mutex
+    (when (memq raw busy) (set! queries (cons 'overlap queries)))
+    (set! busy (cons raw busy))))
+(define (leave! raw)
+  (with-mutex mutex (set! busy (delete raw busy eq?))))
+(define (dbi-open . _)
+  (set! opened (1+ opened))
+  (vector opened #t #f))
+(define (dbi-close raw)
+  (set! closed (1+ closed))
+  (when (vector-ref raw 2) (set! queries (cons 'dropped queries)))
+  (vector-set! raw 1 #f))
+(define (dbi-get_status raw)
+  (if (vector-ref raw 1) '(0 . "ok") '(1 . "no connection")))
+(define (dbi-query raw sql)
+  (enter! raw)
+  (set! queries (cons sql queries))
+  (cond
+   ((string=? sql "begin;") (vector-set! raw 2 #t))
+   ((member sql '("commit;" "rollback;")) (vector-set! raw 2 #f))
+   ((string=? sql "slow;") (usleep 400000)))
+  (leave! raw))
+(define (dbi-params-query raw sql params) (dbi-query raw sql))
+(define (dbi-get_row raw) #f)
+(define (dbi-affected-rows raw) 0)
+;; It refuses a connection with an open transaction.
+(define (dbi-conn-reset raw)
+  (enter! raw)
+  (when (vector-ref raw 2) (vector-set! raw 1 #f))
+  (leave! raw))
+
+(define-module (test db-drop)
+  #:use-module (artanis artanis)
+  #:use-module (artanis db)
+  #:use-module (artanis env)
+  #:use-module (artanis config)
+  #:use-module (artanis utils)
+  #:use-module (artanis fprm)
+  #:use-module (artanis route)
+  #:use-module (artanis runner)
+  #:use-module (artanis server)
+  #:use-module (artanis server scheduler)
+  #:use-module (artanis server server-context)
+  #:use-module (ice-9 threads)
+  #:use-module (ice-9 rdelim)
+  #:use-module (srfi srfi-1)
+  #:use-module (test-suite lib))
+
+(define raw-of (@@ (artanis db) <connection>-conn))
+(define size 3)
+(define port
+  (let ((s (socket PF_INET SOCK_STREAM 0)))
+    (bind s AF_INET INADDR_LOOPBACK 0)
+    (let ((p (sockaddr:port (getsockname s)))) (close-port s) p)))
+
+(sigaction SIGPIPE SIG_IGN)
+(conf-set! '(server syspage path) "pages")
+(conf-set! 'database '(postgresql "u" "p" "db" (tcp "127.0.0.1:5432")))
+(conf-set! '(db dbd) 'postgresql)
+(conf-set! '(db poolsize) size)
+(conf-set! '(db pool) 'fixed)
+(conf-set! '(host port) port)
+(conf-set! '(host addr) "127.0.0.1")
+(conf-set! '(server timeout) 1)
+(conf-set! '(server polltimeout) 50)
+(conf-set! '(server runners) 2)
+
+(define (void) (%make-void-port "w"))
+(define-syntax-rule (quiet body ...)
+  (parameterize ((current-output-port (void)) (current-error-port (void)))
+    body ...))
+(quiet (init-DB))
+((@@ (artanis page) init-hook))
+((@@ (artanis server) init-server-core))
+
+;; --- the handlers: each takes a connection, then waits
+
+(define (query! conn sql) (DB-query conn sql #:check? #f))
+(define (pause) (call-with-runner (lambda () (usleep 300000))))
+(define (wait-for-io) (let lp () (break-task) (lp)))
+
+(get "/ok" (lambda (rc) (query! (DB-open rc) "select 1;") "ok"))
+(get "/runner" (lambda (rc) (DB-open rc) (pause) "ok"))
+(get "/query"
+  (lambda (rc)
+    (let ((conn (DB-open rc)))
+      (call-with-runner (lambda () (query! conn "slow;")))
+      "ok")))
+(get "/io" (lambda (rc) (DB-open rc) (wait-for-io)))
+(get "/own"
+  (lambda (rc)
+    (let ((conn (get-conn-from-pool!)))
+      (pause)
+      (recycle-DB-conn conn)
+      "ok")))
+(get "/transaction"
+  (lambda (rc) (DB-open rc) (with-transaction rc (pause)) "ok"))
+(get "/hook"
+  (lambda (rc)
+    (let ((conn (DB-open rc)))
+      (client-close-hook-set! (current-client)
+                              (lambda () (recycle-DB-conn conn)))
+      (pause)
+      (client-close-hook-set! (current-client) #f)
+      "ok")))
+(get "/stream"
+  (lambda (rc)
+    (response-stream
+     (lambda (send)
+       (let ((conn (get-conn-from-pool!)))
+         (send "a")
+         (pause)
+         (send "b")
+         (recycle-DB-conn conn))))))
+(get "/flood"
+  ;; The client doesn't read it.
+  (lambda (rc)
+    (response-stream
+     (lambda (send)
+       (let ((conn (get-conn-from-pool!)))
+         (let lp ((n 200))
+           (unless (zero? n)
+             (send (make-string 65536 #\a))
+             (lp (1- n))))
+         (recycle-DB-conn conn))))))
+(get "/late"
+  (lambda (rc)
+    (let ((conn (DB-open rc)))
+      (call-with-runner (lambda () (query! conn "slow;")) #:timeout 0.05)
+      "ok")))
+(get "/late-transaction"
+  (lambda (rc)
+    (DB-open rc)
+    (with-transaction rc
+      (let ((conn (rc-conn rc)))
+        (call-with-runner (lambda ()
+                            (query! conn "slow;")
+                            (query! conn "after;"))
+                          #:timeout 0.05)))
+    "ok"))
+(get "/late-commit"
+  (lambda (rc)
+    (DB-open rc)
+    (with-transaction rc
+      (let ((conn (rc-conn rc)))
+        (catch 'artanis-err
+          (lambda ()
+            (call-with-runner (lambda () (query! conn "slow;")) #:timeout 0.05))
+          (const #f))))
+    "ok"))
+(get "/late-other"
+  ;; That runner doesn't use the connection, another one has used it.
+  (lambda (rc)
+    (let ((conn (DB-open rc)))
+      (call-with-runner (lambda () (query! conn "select 1;")))
+      (catch 'artanis-err
+        (lambda () (call-with-runner (lambda () (usleep 300000)) #:timeout 0.05))
+        (const #f))
+      (query! conn "select 1;")
+      "ok")))
+(get "/throw"
+  (lambda (rc)
+    (get-conn-from-pool!)
+    (DB-open rc)
+    (pause)
+    (throw 'artanis-err 404 'throw "Nothing here")))
+(define kept #f)
+(get "/keep"
+  (lambda (rc)
+    (unless kept (set! kept (keep-DB-conn! (get-conn-from-pool!))))
+    (query! kept "select 1;")
+    (pause)
+    "ok"))
+(get "/refused"
+  #:with-auth `(custom ,(lambda (rc) (DB-open rc) #f)
+                       ,(lambda (method) (throw 'artanis-err 401 method "Not you"))
+                       ask)
+  (lambda (rc) "in"))
+
+;; --- the server and its clients
+
+(call-with-new-thread
+ (lambda ()
+   (current-output-port (void))
+   (current-error-port (void))
+   (establish-http-gateway (@@ (artanis page) server-handler))))
+
+(define (send path)
+  (let ((s (socket PF_INET SOCK_STREAM 0)))
+    (let lp ((n 50))
+      (unless (false-if-exception (connect s AF_INET INADDR_LOOPBACK port))
+        (when (zero? n) (error "no server"))
+        (usleep 100000)
+        (lp (1- n))))
+    (display (format #f "GET ~a HTTP/1.1\r\nHost: localhost\r\n\r\n" path) s)
+    (force-output s)
+    s))
+;; The status, or #f if there's none in 3 seconds.
+(define (status s)
+  (let ((ret (and (pair? (car (select (list s) '() '() 3)))
+                  (let ((line (read-line s)))
+                    (and (string? line)
+                         (string->number (substring line 9 12)))))))
+    (close-port s)
+    ret))
+(define (get-status path) (status (send path)))
+
+(define (idle) (map raw-of (queue-slots (*conn-pool*))))
+;; Every connection is back, there's one of each, and none is broken.
+(define (whole?)
+  (let ((all (idle)))
+    (and (= size (length all))
+         (= size (length (delete-duplicates all eq?)))
+         (every (lambda (raw) (and (vector-ref raw 1) (not (vector-ref raw 2))))
+                all))))
+(define (whole-soon?)
+  (let lp ((n 40))
+    (or (whole?)
+        (and (positive? n) (begin (usleep 50000) (lp (1- n)))))))
+(define (happened) (module-ref (resolve-module '(dbi dbi)) 'queries))
+(define (forget!) (module-set! (resolve-module '(dbi dbi)) 'queries '()))
+
+;; The clients go away while the requests wait, more of them than connections.
+(define (drop path)
+  (forget!)
+  (for-each (lambda (_)
+              (let ((ss (map (lambda _ (send path)) (iota size))))
+                (usleep 100000)
+                (for-each close-port ss)))
+            (iota 2))
+  (list (whole-soon?) (get-status "/ok") (and (memq 'overlap (happened)) #t)))
+(define ok '(#t 200 #f))
+
+(with-test-prefix "the client goes away"
+  (pass-if-equal "nothing happens to it" '(200 200 200 #t)
+    (append (map-in-order get-status '("/ok" "/runner" "/query"))
+            (list (whole-soon?))))
+  (pass-if-equal "it waits for a runner" ok (drop "/runner"))
+  (pass-if-equal "a runner is using the connection" ok (drop "/query"))
+  (pass-if-equal "it waits for something else" ok (drop "/io"))
+  (pass-if-equal "the connection isn't in the rc" ok (drop "/own"))
+  (pass-if-equal "in a transaction" (append ok '(#t))
+    (let ((ret (drop "/transaction")))
+      (append ret (list (and (memq 'dropped (happened)) #t)))))
+  (pass-if-equal "a close hook gives it back too" ok (drop "/hook"))
+  (pass-if-equal "in the middle of a stream" ok (drop "/stream"))
+  (pass-if-equal "it doesn't read" ok (drop "/flood"))
+  (pass-if-equal "a connection is given back only once the query is through"
+      '(#f #t)
+    (let ((s (send "/query")))
+      (usleep 150000)
+      (close-port s)
+      (usleep 100000)
+      (let ((early (whole?))) (list early (whole-soon?))))))
+
+(with-test-prefix "it takes too long"
+  (pass-if-equal "server.timeout" '((408 408 408) #t 200)
+    ;; It's found out when something happens on the connection.
+    (let* ((ss (map (lambda _ (send "/io")) (iota size)))
+           (ret (begin
+                  (sleep 3)
+                  (for-each (lambda (s) (display "\r\n" s) (force-output s)) ss)
+                  (map-in-order status ss))))
+      (list ret (whole-soon?) (get-status "/ok"))))
+  (pass-if-equal "a runner still uses the connection" '(504 #f #t 200 #f)
+    (begin
+      (forget!)
+      (let* ((ret (get-status "/late")) (early (whole?)))
+        (list ret early (whole-soon?) (get-status "/ok")
+              (and (memq 'overlap (happened)) #t)))))
+  (pass-if-equal "in a transaction" '(504 #t ("begin;" "slow;" dropped))
+    (begin
+      (forget!)
+      (let ((ret (get-status "/late-transaction")))
+        (list ret (whole-soon?) (reverse (happened))))))
+  (pass-if-equal "it isn't committed while a runner uses it"
+      '(500 #t ("begin;" "slow;" dropped))
+    (begin
+      (forget!)
+      (let ((ret (get-status "/late-commit")))
+        (list ret (whole-soon?) (reverse (happened))))))
+  (pass-if-equal "the runner doesn't use it" '(200 #t)
+    (let ((ret (get-status "/late-other"))) (list ret (whole?)))))
+
+(with-test-prefix "other ends"
+  (pass-if-equal "the handler throws" '(404 404 #t)
+    (let* ((a (get-status "/throw")) (b (get-status "/throw")))
+      (list a b (whole-soon?))))
+  (pass-if-equal "refused before the handler" '((401 401 401 401) #t)
+    (let ((ret (map-in-order (lambda _ (get-status "/refused")) (iota 4))))
+      (list ret (whole-soon?))))
+  (pass-if-equal "a connection which is kept isn't taken away" '(#t 200)
+    (let ((s (send "/keep")))
+      (usleep 100000)
+      (close-port s)
+      (usleep 500000)
+      (let ((others (length (idle))))
+        (list (= others (1- size)) (get-status "/keep"))))))

@@ -36,6 +36,13 @@
             task-abandon!
             task-stop-waiting!
             task-busy-end!
+            after-busy!
+            current-runner
+            task-client-here
+            task-hold!
+            task-unhold!
+            task-forget-held!
+            task-release-held!
             take-woken-items!
             take-expired-busy-clients!
             deadline-after
@@ -179,9 +186,11 @@
 (define *wakeup-fd* #f)
 
 (define *server-epfd* #f) ; for detaching a busy connection, see defer-close!
+(define *server-thread* #f)
 
 (define (init-wakeup-fd! epfd)
   (set! *server-epfd* epfd)
+  (set! *server-thread* (current-thread))
   (when (not *wakeup-fd*)
     (set! *wakeup-fd* (eventfd-create)))
   *wakeup-fd*)
@@ -251,7 +260,8 @@
   (fields (mutable count)       ; in-flight operations
           (mutable deadline)    ; #f or the time to resume the task
           (mutable abandoned?)  ; the task has gone
-          (mutable closing?)))  ; the close of connection is deferred
+          (mutable closing?)    ; the close of connection is deferred
+          (mutable after)))     ; thunks to call when it ends, see after-busy!
 
 (define *busy-mutex* (make-mutex))
 (define *busy-tasks* (make-hash-table)) ; client -> busy
@@ -263,7 +273,7 @@
      (b (busy-count-set! b (1+ (busy-count b)))
         (busy-deadline-set! b deadline))
      (else
-      (hashq-set! *busy-tasks* client (make-busy 1 deadline #f #f))))))
+      (hashq-set! *busy-tasks* client (make-busy 1 deadline #f #f '()))))))
 
 (define (task-busy? client)
   (and (hashq-ref *busy-tasks* client) #t))
@@ -306,6 +316,21 @@
     (when (and fd *server-epfd*)
       (false-if-exception (epoll-ctl *server-epfd* EPOLL_CTL_DEL fd #f)))))
 
+;; Server thread only. Call thunk once no operation of client is running, or
+;; at once if there's none now. It's for what an operation may still use
+;; although the task has given up waiting for it.
+;; The thunk mustn't block, nor suspend the task.
+(define (after-busy! client thunk)
+  (let ((b (hashq-ref *busy-tasks* client)))
+    (if b
+        (busy-after-set! b (cons thunk (busy-after b)))
+        (thunk))))
+
+;; In a runner thread it's a thunk which tells the state of that runner:
+;; `pending', `given-up' if the task doesn't wait for it any more, or `done'.
+;; It's #f in any other thread.
+(define current-runner (make-parameter #f))
+
 ;; Server thread only. Called by Ragnarok on notify-task-done!.
 ;; Returns #t if the task is still alive and should be resumed.
 (define (task-busy-end! client)
@@ -317,6 +342,8 @@
       (not (busy-closing? b)))
      (else
       (hashq-remove! *busy-tasks* client)
+      (for-each (lambda (thunk) (call-and-log-error "after-busy!" thunk))
+                (reverse (busy-after b)))
       (cond
        ((busy-closing? b)
         (DEBUG "Finish the deferred close of client ~a~%" (client-live-fd client))
@@ -324,6 +351,7 @@
         (let ((port (car (unbox-type client))))
           (false-if-exception (close port)))
         (run-close-hook! client)
+        (task-release-held! client)
         #f)
        (else #t))))))
 
@@ -770,8 +798,13 @@
     ;; waits for it as well, see task-busy-end!.
     (defer-close! client))
    (else
-    (close (client-sockport client))
-    (run-close-hook! client))))
+    ;; NOTE: What's left in the buffer can't be sent if the peer has gone, then
+    ;;       close throws.
+    (catch #t
+      (lambda () (close (client-sockport client)))
+      (lambda e (DEBUG "Failed to close ~a: ~a~%" client e)))
+    (run-close-hook! client)
+    (task-release-held! client))))
 
 ;; The close hook of a connection is called once when the connection ends,
 ;; however it ends: normally, an error, the peer has gone, a timeout, ... It's
@@ -796,11 +829,61 @@
   (let ((hook (hashq-ref *close-hooks* client)))
     (when hook
       (hashq-remove! *close-hooks* client)
-      (catch #t
-        hook
-        (lambda e
-          (format (current-error-port)
-                  "The close hook of a connection failed: ~a~%" e))))))
+      (call-and-log-error "The close hook of a connection" hook))))
+
+(define (call-and-log-error who thunk)
+  (catch #t
+    thunk
+    (lambda e
+      (format (current-error-port) "~a failed: ~a~%" who e))))
+
+;; ========== Held by a task ==========
+;; What a task has borrowed from the server, e.g. a DB connection of the pool,
+;; and has to give back. Usually the task does it. But a task which is dropped
+;; while it's suspended never runs again: the peer has gone, a timeout, ...
+;; So each of them is recorded with a thunk to give it back, which is called
+;; when the connection of the client is closed. If the task is busy, it's
+;; called once the runner is done, since the runner may still use it.
+;;  - task-hold!: when it's borrowed.
+;;  - task-unhold!: when it's given back, or when it's kept for longer than
+;;    the task.
+;;  - task-forget-held!: the request was answered as usual. What's left isn't
+;;    the task's any more, it may have been handed over to someone else.
+;;  - task-release-held!: the task was dropped, or the handler threw.
+;; NOTE: The close hook can't be used for it, there's only one for each client,
+;;       and it belongs to the user and to the body-stream.
+;; NOTE: Server thread only.
+
+(define *held* (make-weak-key-hash-table)) ; client -> ((obj . give-back) ...)
+
+;; The client of the task running here, or #f: out of a task, or in a thread
+;; created by a task, which inherits its parameters.
+(define (task-client-here)
+  (let ((client (current-client)))
+    (and (ragnarok-client? client)
+         (eq? (current-thread) *server-thread*)
+         client)))
+
+(define (task-hold! client obj give-back)
+  (hashq-set! *held* client
+              (acons obj give-back (hashq-ref *held* client '()))))
+
+(define (task-unhold! client obj)
+  (let ((rest (assq-remove! (hashq-ref *held* client '()) obj)))
+    (if (null? rest)
+        (hashq-remove! *held* client)
+        (hashq-set! *held* client rest))))
+
+(define (task-forget-held! client)
+  (hashq-remove! *held* client))
+
+;; Nothing is given back twice: it's forgotten first.
+(define (task-release-held! client)
+  (let ((held (hashq-ref *held* client '())))
+    (task-forget-held! client)
+    (for-each (lambda (h)
+                (call-and-log-error "Giving back what a task held" (cdr h)))
+              held)))
 
 (::define (add-a-task-to-work-table! wt client task)
   (:anno: (work-table ragnarok-client task) -> ANY)

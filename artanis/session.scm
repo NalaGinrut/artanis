@@ -189,7 +189,7 @@
   (let ((cell (session-backend-meta sb)))
     (define (query!)
       (when (not (car cell))
-        (set-car! cell (get-conn-from-pool!)))
+        (set-car! cell (keep-DB-conn! (get-conn-from-pool!))))
       (let ((conn (car cell)))
         (DB-query conn sql #:params params)
         (cond
@@ -253,7 +253,7 @@
 
 (define (new-session-backend/db)
   (make-session-backend 'db
-                        (list (get-conn-from-pool!))
+                        (list (keep-DB-conn! (get-conn-from-pool!)))
                         backend:session-init/db
                         backend:session-store/db
                         backend:session-destroy/db

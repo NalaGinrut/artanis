@@ -110,6 +110,7 @@
                make-<connection>
                <connection>?
                get-conn-from-pool!
+               keep-DB-conn!
 
                ;; fprm module
                map-table-from-DB

@@ -1175,7 +1175,12 @@
                    (parameterize ((current-transaction (cons conn n)))
                      (thunk)))
                  (lambda e
-                   (undo!)
+                   (cond
+                    ((conn-left-to-runner? conn)
+                     ;; See call-with-new-transaction.
+                     (conn-unusable! conn)
+                     (apply throw e))
+                    (else (undo!)))
                    (artanis-warn "Inner transaction rolled back due to error ~a~%" e)
                    (apply throw e)))))
       (cond
@@ -1205,6 +1210,16 @@
   (define (obsolete-conn!)
     (when (route-context? rc/conn)
       (obsolete-current-DB-conn! rc/conn)))
+  ;; The transaction can't be ended, since a runner is still using conn: the
+  ;; task gave up waiting for it (#:timeout). So conn is given back as it is,
+  ;; it goes into the pool once the runner is done, and since a transaction is
+  ;; open the pool replaces it, then the database rolls back.
+  (define (leave-conn!)
+    (cond
+     ((route-context? rc/conn)
+      (recycle-DB-conn conn)
+      (rc-conn! rc/conn #f))
+     (else (conn-unusable! conn))))
   (parameterize ((current-dbconn conn))
     ;; NOTE: SQLite doesn't know "start transaction".
     (DB-query conn "begin;")
@@ -1257,6 +1272,10 @@
               (obsolete-conn!))
             'transaction-status-failed))))
       (lambda e
+        (when (conn-left-to-runner? conn)
+          (leave-conn!)
+          (artanis-warn "Transaction dropped, a runner is still using it: ~a~%" e)
+          (apply throw e))
         (DB-query conn "rollback;")
         (cond
          ((db-conn-success? conn)

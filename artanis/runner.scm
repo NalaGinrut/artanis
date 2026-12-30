@@ -89,9 +89,16 @@
           (else
            (catch #t
              (lambda ()
-               (call-with-values (runner-thunk r)
-                 (lambda results
-                   (lambda () (apply values results)))))
+               (parameterize ((current-runner
+                               (lambda ()
+                                 (with-mutex (runner-mutex r)
+                                   (cond
+                                    ((eq? 'done (runner-state r)) 'done)
+                                    ((runner-given-up? r) 'given-up)
+                                    (else 'pending))))))
+                 (call-with-values (runner-thunk r)
+                   (lambda results
+                     (lambda () (apply values results))))))
              (lambda args
                (lambda () (apply throw args))))))))
     ;; NOTE: The result must be ready before notifying Ragnarok. Otherwise the

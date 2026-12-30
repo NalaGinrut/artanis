@@ -27,7 +27,9 @@
   #:use-module (artanis server ragnarok)
   #:use-module (artanis server scheduler)
   #:use-module ((artanis server server-context)
-                #:select (current-client ragnarok-client? wake-up-task!))
+                #:select (current-client ragnarok-client? wake-up-task!
+                          current-runner task-client-here after-busy!
+                          task-hold! task-unhold!))
   #:autoload (dbi dbi) (dbi-open
                         dbi-query
                         dbi-params-query
@@ -53,6 +55,9 @@
             db-conn-returned-reason
             db-conn-is-closed?
             get-conn-from-pool!
+            keep-DB-conn!
+            conn-left-to-runner?
+            conn-unusable!
             init-DB
             make-<connection>
             <connection>?
@@ -127,6 +132,7 @@
    ;; - open: it can be used.
    ;; - closed: it was given back to the pool, see take-conn-or-#f.
    ;; - doubtful: only in the pool, it may be broken, see ensure-conn!.
+   ;; - unusable: it can only be given back, see conn-unusable!.
    (mutable status)
    (mutable conn))) ; dbi raw connection
 
@@ -174,7 +180,8 @@
 ;;    and give them back). recycle-DB-conn wakes the waiters up. The task
 ;;    waits as long as it takes: a bounded pool means queueing, and every
 ;;    connection comes back, from the before-response hooks or, when the
-;;    handler throws, from handler-render (see page.scm).
+;;    handler throws, from handler-render (see page.scm), or when the task is
+;;    dropped, from the server core (see hold-conn!).
 ;;  - Outside a Ragnarok task nothing can wait: on the server thread it would
 ;;    block the server for good, and runner threads don't see the pool at all
 ;;    (they run in a clean dynamic state; don't use DB connections in
@@ -226,7 +233,58 @@
           (break-task)
           (lp)))))
 
+;; ------------------ the connections taken by a task ----------------
+;; A task may be dropped while it's suspended, e.g. the client has gone while a
+;; runner works for it. Then nothing in the task runs any more, so the server
+;; core gives back its connections, see `Held by a task' in server-context.scm.
+
+(define (hold-conn! conn)
+  (let ((client (task-client-here)))
+    (when client
+      (task-hold! client conn
+                  (lambda ()
+                    ;; Someone else may have given it back, e.g. a close hook.
+                    (unless (eq? 'closed (<connection>-status conn))
+                      (recycle-DB-conn conn)))))
+    conn))
+
+;; CONN is kept for longer than the request which took it, e.g. in a global
+;; variable. Who keeps it has to give it back.
+(define (keep-DB-conn! conn)
+  (and=> (task-client-here) (lambda (client) (task-unhold! client conn)))
+  conn)
+
+;; The connections used in a runner, and the last runner which used it. When a
+;; task gives up waiting for the runner (#:timeout), the runner goes on, so
+;; nobody else can use the connection until it's done.
+;; NOTE: Weak tables are safe to be used from any thread.
+(define *used-in-runner* (make-weak-key-hash-table)) ; conn -> current-runner
+
+;; Is a runner still using CONN although its task doesn't wait for it?
+(define (conn-left-to-runner? conn)
+  (and=> (hashq-ref *used-in-runner* conn)
+         (lambda (state) (eq? 'given-up (state)))))
+
+(define (conn-usable? conn)
+  (let ((state (current-runner)))
+    (cond
+     ((conn-left-to-runner? conn) #f)
+     (else
+      ;; NOTE: First the mark, then the check: recycle-DB-conn does it the
+      ;;       other way around, so at least one of them sees the other.
+      (when state (hashq-set! *used-in-runner* conn state))
+      (and (eq? 'open (<connection>-status conn))
+           (not (and state (eq? 'given-up (state)))))))))
+
+;; Nobody can query CONN from now on, it can only be given back.
+(define (conn-unusable! conn)
+  (when (eq? 'open (<connection>-status conn))
+    (<connection>-status-set! conn 'unusable)))
+
 (define (get-conn-from-pool!)
+  (hold-conn! (take-conn-from-pool!)))
+
+(define (take-conn-from-pool!)
   (cond
    ((not (*conn-pool*))
     (error get-conn-from-pool! "Seems the *conn-pool* wasn't well initialized!"
@@ -393,7 +451,14 @@
             "[WARNING] The DB connection ~a was already given back.~%" conn))
    (else
     (<connection>-status-set! conn 'closed)
-    (give-back-conn! conn))))
+    (let ((client (task-client-here)))
+      (when client (task-unhold! client conn))
+      (if (and client (conn-left-to-runner? conn))
+          (after-busy! client
+                       (lambda ()
+                         (<connection>-status-set! conn 'closed)
+                         (give-back-conn! conn)))
+          (give-back-conn! conn))))))
 
 (define (db-conn-failed-reason conn)
   (%db-conn-stat conn cdr))
@@ -446,7 +511,7 @@
      ((not (<connection>? conn))
       (throw 'artanis-err 500 DB-query
              "Invalid DB connection ~a!~%" conn))
-     ((not (eq? (<connection>-status conn) 'open))
+     ((not (conn-usable? conn))
       (throw 'artanis-err 500 DB-query
              "Can't query from a closed connection ~a!~%" conn))
      ((db-conn-is-closed? conn)
@@ -498,7 +563,7 @@
    ((not (<connection>? conn))
     (throw 'artanis-err 500 DB-result-status
            "Invalid DB connection ~a!" conn))
-   ((not (eq? (<connection>-status conn) 'open))
+   ((not (conn-usable? conn))
     (throw 'artanis-err 500 DB-result-status
            "Can't query from a closed connection ~a!" conn))
    (else (dbi-get_status (<connection>-conn conn)))))
@@ -508,7 +573,7 @@
    ((not (<connection>? conn))
     (throw 'artanis-err 500 DB-get-all-rows
            "Invalid DB connection ~a!" conn))
-   ((not (eq? (<connection>-status conn) 'open))
+   ((not (conn-usable? conn))
     (throw 'artanis-err 500 DB-get-all-rows
            "Can't query from a closed connection ~a!" conn))
    (else
@@ -528,7 +593,7 @@
    ((not (<connection>? conn))
     (throw 'artanis-err 500 DB-get-top-row
            "Invalid DB connection ~a!" conn))
-   ((not (eq? (<connection>-status conn) 'open))
+   ((not (conn-usable? conn))
     (throw 'artanis-err 500 DB-get-top-row
            "Can't query from a closed connection ~a!" conn))
    (else (dbi-get_row (<connection>-conn conn)))))
@@ -538,7 +603,7 @@
    ((not (<connection>? conn))
     (throw 'artanis-err 500 DB-get-n-rows
            "Invalid DB connection ~a!" conn))
-   ((not (eq? (<connection>-status conn) 'open))
+   ((not (conn-usable? conn))
     (throw 'artanis-err 500 DB-get-n-rows
            "Can't query from a closed connection ~a!" conn))
    (else
@@ -562,7 +627,7 @@
    ((not (<connection>? conn))
     (throw 'artanis-err 500 DB-affected-rows
            "Invalid DB connection ~a!" conn))
-   ((not (eq? (<connection>-status conn) 'open))
+   ((not (conn-usable? conn))
     (throw 'artanis-err 500 DB-affected-rows
            "Can't query from a closed connection ~a!" conn))
    (else (dbi-affected-rows (<connection>-conn conn)))))

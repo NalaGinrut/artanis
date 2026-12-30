@@ -479,6 +479,10 @@
                              ;;       compatible with the continuation of Guile built-in
                              ;;       server, although it's useless in Ragnarok.
                              (DEBUG "Ragnarok: write client~%")
+                             ;; See `Held by a task' in server-context.scm.
+                             (if (eq? request-status 'exception)
+                                 (task-release-held! client)
+                                 (task-forget-held! client))
                              ;; NOTE: A switched connection (e.g. WebSocket) is
                              ;;       long-lived by its protocol, it doesn't
                              ;;       depend on HTTP keep-alive or server.timeout.
@@ -511,6 +515,7 @@
                                 (else
                                  (DEBUG "Client ~a keep alive, status: ~a~%"
                                         (client-sockport client) request-status)
+                                 (task-forget-held! client)
                                  (kont))))))))))
              (conn (client-sockport client))
              (prio #t) ; TODO: we don't have prio yet
