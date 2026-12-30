@@ -241,9 +241,12 @@
   ;; Over server.maxconns, a new connection is answered with 503 and closed
   ;; at once, so the server never runs out of fds for the connections it
   ;; serves. The suspended tasks are the connections being served, see
-  ;; save-current-task!.
+  ;; save-current-task!, and the closed ones whose runner is still working have
+  ;; their fd until it's done, see Busy tasks in server-context.scm.
   (define (room)
-    (- (max-connections) (work-table-size (current-work-table server))))
+    (- (max-connections)
+       (work-table-size (current-work-table server))
+       (deferred-closes)))
   (define (accept-them-all listen-socket)
     (let lp ((ret '()) (room (room)))
       (let ((sock-port

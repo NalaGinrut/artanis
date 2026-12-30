@@ -48,6 +48,7 @@
   #:use-module (artanis server server-context)
   #:use-module (artanis server scheduler)
   #:use-module (ice-9 threads)
+  #:use-module ((ice-9 q) #:select (q-remove!))
   #:use-module (ice-9 suspendable-ports)
   #:use-module (srfi srfi-9)
   #:export (call-with-runner))
@@ -155,6 +156,16 @@
    (queue-in! *runner-queue* r)
    (signal-condition-variable *runner-available*)))
 
+;; Nobody waits for r any more. If it hasn't started, then take it out of the
+;; queue, so that neither the queue nor the connections waiting for it grow
+;; while all the runners are working.
+(define (cancel-runner! r)
+  (when (with-mutex
+         *runner-mutex*
+         (and (memq r (queue-slots *runner-queue*))
+              (q-remove! *runner-queue* r)))
+    (notify-task-done! (runner-client r))))
+
 ;; #:timeout is the max seconds to wait for the runner, default to
 ;; server.timeout. 0 or #f means no limit. When it's passed, the task gives up
 ;; waiting and throws 504, but the runner can't be cancelled: it keeps running
@@ -180,7 +191,7 @@
       (high-prio-task-add! client)
       ;; Let Ragnarok own the state of this runner, see Busy tasks in
       ;; server-context.scm.
-      (task-busy-begin! client deadline)
+      (task-busy-begin! client deadline (lambda () (cancel-runner! r)))
       (submit-runner! r)
       (let lp ()
         (cond
@@ -192,6 +203,7 @@
           ;; so the connection won't be closed under the runner's feet.
           (with-mutex (runner-mutex r) (set-runner-given-up?! r #t))
           (task-stop-waiting! client)
+          (cancel-runner! r)
           (high-prio-task-remove! client)
           (throw 'artanis-err 504 call-with-runner
                  "The runner didn't finish in ~a seconds" timeout))

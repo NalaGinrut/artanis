@@ -1,0 +1,126 @@
+;;  -*-  indent-tabs-mode:nil; coding: utf-8 -*-
+;;  === The runners of requests which are dropped ===
+;;  Copyright (C) 2026
+;;      "Mu Lei" known as "NalaGinrut" <NalaGinrut@gmail.com>
+;;  Artanis is free software: you can redistribute it and/or modify
+;;  it under the terms of the GNU General Public License as published by
+;;  the Free Software Foundation, either version 3 of the License, or
+;;  (at your option) any later version.
+
+;;  Artanis is distributed in the hope that it will be useful,
+;;  but WITHOUT ANY WARRANTY; without even the implied warranty of
+;;  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;;  GNU General Public License for more details.
+
+;;  You should have received a copy of the GNU General Public License
+;;  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+
+(define-module (test runner-drop)
+  #:use-module (artanis artanis)
+  #:use-module (artanis config)
+  #:use-module (artanis utils)
+  #:use-module (artanis runner)
+  #:use-module (artanis server)
+  #:use-module (artanis server server-context)
+  #:use-module (ice-9 ftw)
+  #:use-module (ice-9 rdelim)
+  #:use-module (ice-9 threads)
+  #:use-module (srfi srfi-1)
+  #:use-module (test-suite lib))
+
+(define port
+  (let ((s (socket PF_INET SOCK_STREAM 0)))
+    (bind s AF_INET INADDR_LOOPBACK 0)
+    (let ((p (sockaddr:port (getsockname s)))) (close-port s) p)))
+(define runners 2)
+(define maxconns 4)
+
+(sigaction SIGPIPE SIG_IGN)
+(conf-set! '(server syspage path) "pages")
+(conf-set! '(host port) port)
+(conf-set! '(host addr) "127.0.0.1")
+(conf-set! '(server polltimeout) 50)
+(conf-set! '(server runners) runners)
+(conf-set! '(server maxconns) maxconns)
+((@@ (artanis page) init-hook))
+((@@ (artanis server) init-server-core))
+
+;; The thunk of /work ends when the test says so.
+(define started 0)
+(define open? #f)
+(define (work)
+  (set! started (1+ started))
+  (let lp () (unless open? (usleep 10000) (lp))))
+
+(get "/ok" (lambda (rc) "ok"))
+(get "/work" (lambda (rc) (call-with-runner work) "done"))
+(get "/late" (lambda (rc) (call-with-runner work #:timeout 0.05) "done"))
+
+(call-with-new-thread
+ (lambda ()
+   (current-output-port (%make-void-port "w"))
+   (current-error-port (%make-void-port "w"))
+   (establish-http-gateway (@@ (artanis page) server-handler))))
+
+(define (send path)
+  (let ((s (socket PF_INET SOCK_STREAM 0)))
+    (let lp ((n 50))
+      (unless (false-if-exception (connect s AF_INET INADDR_LOOPBACK port))
+        (when (zero? n) (error "no server"))
+        (usleep 100000)
+        (lp (1- n))))
+    (false-if-exception
+     (begin
+       (display (format #f "GET ~a HTTP/1.1\r\nHost: localhost\r\n\r\n" path) s)
+       (force-output s)))
+    s))
+;; The status, or #f if there's none in 3 seconds.
+(define (status s)
+  (and (pair? (car (select (list s) '() '() 3)))
+       (let ((line (false-if-exception (read-line s))))
+         (and (string? line) (string->number (substring line 9 12))))))
+(define (get-status path)
+  (let* ((s (send path)) (ret (status s))) (close-port s) ret))
+(define (drop path)
+  (let ((s (send path))) (usleep 20000) (close-port s)))
+(define (queued) (queue-length (@@ (artanis runner) *runner-queue*)))
+(define (fds) (length (scandir "/proc/self/fd")))
+(define (soon? pred)
+  (let lp ((n 40))
+    (or (pred) (and (positive? n) (begin (usleep 50000) (lp (1- n)))))))
+
+(with-test-prefix "both runners are working for clients which have gone"
+  (for-each (lambda _ (drop "/work")) (iota runners))
+  (pass-if "they have started" (soon? (lambda () (= started runners))))
+  ;; NOTE: A thread has fds of its own, so count when all have started.
+  (let ((fds0 (- (fds) runners)))
+    (for-each (lambda _ (drop "/work")) (iota 30))
+    (pass-if-equal "the queue doesn't grow" '(#t 0)
+      (list (soon? (lambda () (zero? (queued)))) (queued)))
+    (pass-if "nor the open connections"
+      (soon? (lambda () (<= (- (fds) fds0) runners))))
+    (pass-if-equal "a request which gave up isn't in the queue either"
+        '(504 504 504 #t)
+      (let ((ret (map-in-order (lambda _ (get-status "/late")) (iota 3))))
+        (append ret (list (soon? (lambda () (zero? (queued))))))))
+    (pass-if-equal "server.maxconns counts the connections they work for"
+        '((200 200) 503)
+      (let* ((ss (map (lambda _ (send "/ok")) (iota (- maxconns runners))))
+             (rets (map-in-order status ss))
+             (over (get-status "/ok")))
+        (for-each close-port ss)
+        (list rets over)))
+    (pass-if-equal "they end" (list #t runners 200)
+      (begin
+        (set! open? #t)
+        (let* ((back? (soon? (lambda () (<= (fds) fds0))))
+               (n started))
+          (list back? n (get-status "/work")))))
+    (pass-if-equal "then all connections are free again"
+        '((200 200 200 200) 503)
+      (let* ((ss (map (lambda _ (send "/ok")) (iota maxconns)))
+             (rets (map-in-order status ss))
+             (over (get-status "/ok")))
+        (for-each close-port ss)
+        (list rets over)))))

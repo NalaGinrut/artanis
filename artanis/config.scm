@@ -292,7 +292,9 @@ foreign blocking calls, etc. They're NOT for parallel computing. The server core
 single-threaded, and the task calling call-with-runner will be suspended until it's done.
 NOTE: The task calling call-with-runner waits for its runner, so each queued runner has its
 connection, and the runner queue is bounded by server.maxconns. When the runners can't keep
-up, the tasks wait longer (backpressure), and give up with 504 after their #:timeout.
+up, the tasks wait longer (backpressure), and give up with 504 after their #:timeout. When
+the client goes away, or the task gives up, its runner is taken out of the queue. One that
+has started can't be stopped, its connection counts until it's done.
 server.runners = <integer>")
 
     ((server websocket)

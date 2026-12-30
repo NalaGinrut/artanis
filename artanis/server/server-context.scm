@@ -36,6 +36,7 @@
             task-abandon!
             task-stop-waiting!
             task-busy-end!
+            deferred-closes
             after-busy!
             current-runner
             task-client-here
@@ -261,19 +262,31 @@
           (mutable deadline)    ; #f or the time to resume the task
           (mutable abandoned?)  ; the task has gone
           (mutable closing?)    ; the close of connection is deferred
-          (mutable after)))     ; thunks to call when it ends, see after-busy!
+          (mutable after)       ; thunks to call when it ends, see after-busy!
+          (mutable cancels)))   ; thunks to skip the operations not started yet
 
 (define *busy-mutex* (make-mutex))
 (define *busy-tasks* (make-hash-table)) ; client -> busy
 
-;; Server thread only.
-(define (task-busy-begin! client deadline)
+;; Server thread only. cancel is called when the task has to be closed: if the
+;; operation hasn't started, it should be skipped, and notify-task-done! called
+;; for it, so that the connection doesn't wait for its turn. Otherwise it does
+;; nothing.
+(define (task-busy-begin! client deadline cancel)
   (let ((b (hashq-ref *busy-tasks* client)))
     (cond
      (b (busy-count-set! b (1+ (busy-count b)))
-        (busy-deadline-set! b deadline))
+        (busy-deadline-set! b deadline)
+        (busy-cancels-set! b (cons cancel (busy-cancels b))))
      (else
-      (hashq-set! *busy-tasks* client (make-busy 1 deadline #f #f '()))))))
+      (hashq-set! *busy-tasks* client
+                  (make-busy 1 deadline #f #f '() (list cancel)))))))
+
+;; The number of connections whose close is deferred. They aren't in the
+;; work-table any more, but each of them still has its fd and its operation, so
+;; they count for server.maxconns.
+(define *deferred-closes* 0)
+(define (deferred-closes) *deferred-closes*)
 
 (define (task-busy? client)
   (and (hashq-ref *busy-tasks* client) #t))
@@ -305,7 +318,9 @@
         (fd (client-live-fd client)))
     (DEBUG "Defer closing busy client ~a~%" fd)
     (task-abandon! client)
-    (busy-closing?-set! b #t)
+    (unless (busy-closing? b)
+      (busy-closing?-set! b #t)
+      (set! *deferred-closes* (1+ *deferred-closes*)))
     ;; Keep the fd open so that its number can't be reused while the other
     ;; thread may still hold it, but shut the connection down now: the peer
     ;; sees the end of the response immediately, and the other thread gets
@@ -314,7 +329,8 @@
     ;; Some close paths don't remove the fd from epoll. It must be removed,
     ;; otherwise its next event would be regarded as an orphan fd and closed.
     (when (and fd *server-epfd*)
-      (false-if-exception (epoll-ctl *server-epfd* EPOLL_CTL_DEL fd #f)))))
+      (false-if-exception (epoll-ctl *server-epfd* EPOLL_CTL_DEL fd #f)))
+    (for-each (lambda (cancel) (cancel)) (busy-cancels b))))
 
 ;; Server thread only. Call thunk once no operation of client is running, or
 ;; at once if there's none now. It's for what an operation may still use
@@ -347,6 +363,7 @@
       (cond
        ((busy-closing? b)
         (DEBUG "Finish the deferred close of client ~a~%" (client-live-fd client))
+        (set! *deferred-closes* (1- *deferred-closes*))
         (high-prio-task-remove! client)
         (let ((port (car (unbox-type client))))
           (false-if-exception (close port)))
