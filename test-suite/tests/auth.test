@@ -85,7 +85,7 @@
   (lambda (rc) "in"))
 
 (define* (fetch method path
-                #:key (headers '()) (body #f) (query #f))
+                #:key (headers '()) (body #f) (query #f) (header #f))
   (set! seen #f)
   (quiet
    (let ((req (build-request (build-uri 'http #:host "localhost" #:path path
@@ -99,8 +99,10 @@
            ((@@ (artanis page) work-with-request)
             req (and body (string->utf8 body))))
        (lambda (res body . _)
-         (if (= 200 (response-code res)) (utf8->string body)
-             (response-code res)))))))
+         (cond
+          (header (assq-ref (response-headers res) header))
+          ((= 200 (response-code res)) (utf8->string body))
+          (else (response-code res))))))))
 
 (define (basic str)
   (let ((ret (fetch 'GET "/basic" #:headers `((authorization . (basic . ,str))))))
@@ -167,6 +169,9 @@
      (pass-if-equal (string-append path " let in") "the page"
        (fetch 'GET (string-append path "/custom") #:query "k=1")))
    '("/file" "/public" "/page"))
+  (pass-if-equal "not for a shared cache" '(private private private public)
+    (map (lambda (p) (car (fetch 'GET p #:query "k=1" #:header 'cache-control)))
+         '("/file/custom" "/public/custom" "/page/custom" "/itself")))
   (pass-if-equal "in the handler" '("the page" 302 403)
     (map (lambda (q) (fetch 'GET "/itself" #:query q)) '("k=1" "k=2" "k=3"))))
 (delete-file file)

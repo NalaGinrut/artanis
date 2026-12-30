@@ -143,7 +143,7 @@
                   opt (rc-path rc))))))
 
 (define-syntax-rule (auth-enabled? rc)
-  (hash-ref (rc-oht rc) #:auth))
+  (or (hash-ref (rc-oht rc) #:auth) (hash-ref (rc-oht rc) #:with-auth)))
 ;; --------------------------------------------------------------
 ;; oht handlers
 
@@ -177,6 +177,12 @@
 ;; for #:cache
 (define (cache-maker pattern rule keys)
   (define-syntax-rule (try-public rc) (if (auth-enabled? rc) 'private 'public))
+  ;; #t, (public maxage) or (private maxage)
+  (define (cache-opts rc opts)
+    (match opts
+      (#t (list (try-public rc)))
+      (('public . maxage) (cons (try-public rc) maxage))
+      (else opts)))
   (register-cache-handler!
    (generate-rule-uid rule)
    (match pattern
@@ -199,7 +205,8 @@
         (try-to-cache-static-file rc file 'private (->maxage maxage))))
      ((or (? boolean? opts) (? list? opts))
       (lambda* (rc body #:key (pre-headers '()) status mtime request-status)
-        (try-to-cache-body rc body #:cache-opts opts #:headers pre-headers)))
+        (try-to-cache-body rc body #:cache-opts (cache-opts rc opts)
+                           #:headers pre-headers)))
      (else (throw 'artanis-err 500 cache-maker
                   "Invalid pattern!" pattern))))
   (lambda (rc . args)

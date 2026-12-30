@@ -2605,7 +2605,7 @@ If you want to cache a static file, and permit proxies cache the content:
        (:cache rc)))
 #+end_src
 
-But, if your current URL rule is used for authentication (once you use src_scheme[:exports code]{#:auth}), the cache will be changed to *private* even if you specify *public*.
+But, if your current URL rule is used for authentication (once you use src_scheme[:exports code]{#:auth} or src_scheme[:exports code]{#:with-auth}), the cache will be changed to *private* even if you specify *public*.
 #+begin_src scheme
 (get "/pauth"
   #:auth `(basic ,(lambda (rc u p) (and (string=? u "nala")
